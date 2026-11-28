@@ -35,6 +35,7 @@ class ExtensionAbiTest {
         assertStatic(RUNTIME_TYPE, "interceptTrigger", listOf("Ljava/lang/Object;"), "Z")
         assertStatic(RUNTIME_TYPE, "onActivate", listOf("Ljava/lang/Object;", "Landroid/view/inputmethod/EditorInfo;"), "V")
         assertStatic(RUNTIME_TYPE, "onDeactivate", listOf("Ljava/lang/Object;"), "V")
+        assertStatic(RUNTIME_TYPE, "onAbortVoiceSession", listOf("Ljava/lang/Object;"), "Z")
         assertStatic(PREF_LAUNCHER_TYPE, "maybeLaunch", listOf("Ljava/lang/Object;"), "Z")
 
         val config = classes.getValue(CONFIG_TYPE)

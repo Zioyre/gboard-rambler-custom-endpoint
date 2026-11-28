@@ -23,6 +23,7 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 internal object Hooks {
     const val TRIGGER_LABEL = "rce_stock_rambler_trigger"
     const val PREF_CLICK_LABEL = "rce_stock_pref_click"
+    const val ABORT_LABEL = "rce_stock_abort_voice_session"
 
     private const val EDITOR_INFO = "Landroid/view/inputmethod/EditorInfo;"
     private const val OBJECT = "Ljava/lang/Object;"
@@ -72,6 +73,30 @@ internal object Hooks {
         deactivate.addInstructions(
             0,
             "invoke-static/range {p0 .. p0}, $RUNTIME_TYPE->onDeactivate($OBJECT)V",
+        )
+    }
+
+    /**
+     * `abortVoiceSession()V` (native Rambler header Close button): early-return ONLY when a
+     * custom-endpoint session was active and has been cancelled, so Google's abort path never
+     * runs for our sessions; otherwise falls through to stock.
+     */
+    fun installAbortHook(abort: MutableMethod) {
+        check(abort.returnType == "V" && abort.parameterTypes.isEmpty())
+        if (abort.localRegisters() < 1) {
+            throw PatchException("abortVoiceSession ${abort.name} has no local register for the guard")
+        }
+        val first = abort.implementation!!.instructions.firstOrNull()
+            ?: throw PatchException("abortVoiceSession ${abort.name} is empty")
+        abort.addInstructionsWithLabels(
+            0,
+            """
+            invoke-static/range {p0 .. p0}, $RUNTIME_TYPE->onAbortVoiceSession($OBJECT)Z
+            move-result v0
+            if-eqz v0, :$ABORT_LABEL
+            return-void
+            """.trimIndent(),
+            ExternalLabel(ABORT_LABEL, first),
         )
     }
 
@@ -171,6 +196,10 @@ internal object Hooks {
             "PCN_GET_EDITOR_INFO_METHOD" to (ic.editorInfo ?: ""),
             "PREF_CONTEXT_FIELD" to t.preference.contextField,
             "PREF_INTENT_FIELD" to t.preference.intentField,
+            "UI_STATE_CLASS" to (t.nativeUi?.stateEnumType?.let(::descriptorToJava) ?: ""),
+            "UI_MANAGER_SET_STATE_METHOD" to (t.nativeUi?.setStateMethod ?: ""),
+            "UI_MANAGER_SPEECH_LEVEL_METHOD" to (t.nativeUi?.speechLevelMethod ?: ""),
+            "AGENTIC_ABORT_METHOD" to (t.nativeUi?.abortMethod?.name ?: ""),
         )
     }
 

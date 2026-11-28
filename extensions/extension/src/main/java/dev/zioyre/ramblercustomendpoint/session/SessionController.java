@@ -4,10 +4,14 @@ import dev.zioyre.ramblercustomendpoint.CustomEndpointSettings;
 import dev.zioyre.ramblercustomendpoint.bridge.RamblerEnhancementsBridge;
 import dev.zioyre.ramblercustomendpoint.text.AppendSpacing;
 import dev.zioyre.ramblercustomendpoint.text.EditorBridge;
-import dev.zioyre.ramblercustomendpoint.ui.StatusOverlay;
+import dev.zioyre.ramblercustomendpoint.ui.DictationFeedback;
 
 /**
- * Glues a {@link DictationSession} to the editor and the status overlay. Runs on the main thread.
+ * Glues a {@link DictationSession} to the editor and the user-visible feedback (Gboard's native
+ * Rambler header, or the status pill fallback). Runs on the main thread.
+ *
+ * <p>Text is committed exactly once, atomically, on {@link #onFinal}; streaming partials are
+ * never written into the editor with {@code setComposingText()} (WebView / Chrome duplication).</p>
  */
 public final class SessionController implements DictationSession.Callbacks {
     public interface Listener {
@@ -16,7 +20,7 @@ public final class SessionController implements DictationSession.Callbacks {
 
     private final CustomEndpointSettings.Snapshot settings;
     private final EditorBridge editor;
-    private final StatusOverlay overlay;
+    private final DictationFeedback feedback;
     private final CharSequence beforeSnapshot;
     private final CharSequence afterSnapshot;
     private final Listener listener;
@@ -24,17 +28,17 @@ public final class SessionController implements DictationSession.Callbacks {
     private String committedText;
 
     public SessionController(CustomEndpointSettings.Snapshot settings, EditorBridge editor,
-            StatusOverlay overlay, CharSequence beforeSnapshot, CharSequence afterSnapshot,
+            DictationFeedback feedback, CharSequence beforeSnapshot, CharSequence afterSnapshot,
             Listener listener) {
         this.settings = settings;
         this.editor = editor;
-        this.overlay = overlay;
+        this.feedback = feedback;
         this.beforeSnapshot = beforeSnapshot;
         this.afterSnapshot = afterSnapshot;
         this.listener = listener;
     }
 
-    /** Latest streaming partial shown in the overlay pill (for tests / diagnostics). */
+    /** Latest streaming partial (shown in the fallback pill only) (for tests / diagnostics). */
     public String lastPreview() {
         return lastPreview;
     }
@@ -44,27 +48,36 @@ public final class SessionController implements DictationSession.Callbacks {
         return committedText;
     }
 
+    /** The feedback surface driving the UI for this session (for tests / diagnostics). */
+    public DictationFeedback feedback() {
+        return feedback;
+    }
+
     @Override
     public void onStateChanged(DictationSession session, DictationSession.State state) {
-        if (overlay != null && settings.statusOverlay) {
-            switch (state) {
-                case CONNECTING:
-                    overlay.show(StatusOverlay.Mode.CONNECTING, "Connecting…");
-                    break;
-                case LISTENING:
-                    overlay.show(StatusOverlay.Mode.LISTENING, "Listening…");
-                    break;
-                case PROCESSING:
-                    overlay.show(StatusOverlay.Mode.PROCESSING, "Processing…");
-                    break;
-                case CANCELLED:
-                    overlay.flash("Dictation cancelled", 1500);
-                    break;
-                case FINISHED:
-                    overlay.hide();
-                    break;
-                default:
-                    break;
+        if (feedback != null) {
+            try {
+                switch (state) {
+                    case CONNECTING:
+                        feedback.connecting();
+                        break;
+                    case LISTENING:
+                        feedback.listening();
+                        break;
+                    case PROCESSING:
+                        feedback.processing();
+                        break;
+                    case CANCELLED:
+                        feedback.cancelled();
+                        break;
+                    case FINISHED:
+                        feedback.finished();
+                        break;
+                    default:
+                        break; // FAILED: onError already ended the UI with a message.
+                }
+            } catch (Throwable ignored) {
+                // UI is best effort; the session state machine must keep going.
             }
         }
         if (state == DictationSession.State.FINISHED
@@ -78,8 +91,8 @@ public final class SessionController implements DictationSession.Callbacks {
 
     @Override
     public void onLevel(DictationSession session, int level) {
-        if (overlay != null && settings.statusOverlay) {
-            overlay.setLevel(level);
+        if (feedback != null) {
+            feedback.level(level);
         }
     }
 
@@ -94,8 +107,8 @@ public final class SessionController implements DictationSession.Callbacks {
         }
         String preview = text == null ? "" : text;
         lastPreview = preview;
-        if (overlay != null && settings.statusOverlay) {
-            overlay.setPreview(preview);
+        if (feedback != null) {
+            feedback.preview(preview);
         }
     }
 
@@ -111,8 +124,8 @@ public final class SessionController implements DictationSession.Callbacks {
             }
         }
         if (out.trim().isEmpty()) {
-            if (overlay != null && settings.statusOverlay) {
-                overlay.flash("No speech detected", 1500);
+            if (feedback != null) {
+                feedback.notice("No speech detected");
             }
             committedText = "";
             return;
@@ -126,8 +139,8 @@ public final class SessionController implements DictationSession.Callbacks {
 
     @Override
     public void onError(DictationSession session, String code, String message, boolean retryable) {
-        if (overlay != null) {
-            overlay.flash("Custom endpoint: " + message, 3500);
+        if (feedback != null) {
+            feedback.error("Custom endpoint: " + message);
         }
     }
 }

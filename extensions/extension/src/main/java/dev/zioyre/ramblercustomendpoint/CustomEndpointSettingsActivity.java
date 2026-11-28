@@ -153,7 +153,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
         dictionarySwitch = toggle("Forward personal dictionary words", root);
         pipelineSwitch = toggle("Apply Rambler Enhancements text pipeline (snippets, replace, voice send)"
                 + (re ? "" : " — not detected"), root);
-        overlaySwitch = toggle("Show Listening / Processing status pill", root);
+        overlaySwitch = toggle("Fallback status pill (only if Gboard's native Rambler header is unavailable)", root);
         root.addView(note("Password fields and fields that opt out of personalized learning never "
                 + "forward surrounding text or hints, regardless of these settings."));
 

@@ -47,12 +47,32 @@ internal data class PreferenceTargets(
     val intentField: String,
 )
 
+/**
+ * Gboard's native Rambler UI controller (`AgenticDictationUiManager`, `fkj` in 18.5.4) reached
+ * through the extension's UI manager field. Optional: when any piece is missing the extension
+ * falls back to its own status pill.
+ */
+internal data class NativeUiTargets(
+    /** `Lfkj;` in 18.5.4 (declared type of `fhv.c`). */
+    val uiManagerType: String,
+    /** `Lfkw;` in 18.5.4: IDLING / WAITING / LISTENING / PROCESSING / RETRYING / ERROR. */
+    val stateEnumType: String,
+    /** `x(Lfkw;)V` in 18.5.4: `RamblerUiManager.updateUiState(state, null)` + state store. */
+    val setStateMethod: String,
+    /** `w(I)V` in 18.5.4: speech level 0–100 → light-bar shader (RE's Hex waveform hook). */
+    val speechLevelMethod: String?,
+    /** `x()V` in 18.5.4: `abortVoiceSession`, run by the native header's Close button. */
+    val abortMethod: MutableMethod?,
+)
+
 internal data class ResolvedTargets(
     val agentic: AgenticTargets,
     val inputConnection: InputConnectionTargets,
     val preference: PreferenceTargets,
     /** Optional `LatinIME.<init>()V` hook so the status overlay always reaches the live IME window. */
     val imeConstructor: MutableMethod? = null,
+    /** Optional native Rambler UI bindings (null → status pill fallback). */
+    val nativeUi: NativeUiTargets? = null,
 )
 
 /**
@@ -67,6 +87,10 @@ internal object DynamicResolver {
     const val ACTIVATE_ANCHOR = "onActivateInternal"
     const val DEACTIVATE_ANCHOR = "onDeactivate"
     const val IC_TRACE_PREFIX = "InputConnectionWrapper."
+    const val ABORT_ANCHOR = "abortVoiceSession"
+    const val UI_MANAGER_LOG_TAG =
+        "com/google/android/apps/inputmethod/libs/agenticdictation/ui/AgenticDictationUiManager"
+    val NATIVE_UI_STATES = listOf("IDLING", "WAITING", "LISTENING", "PROCESSING")
 
     private const val CONTEXT_TYPE = "Landroid/content/Context;"
     private const val INTENT_TYPE = "Landroid/content/Intent;"
@@ -83,6 +107,68 @@ internal object DynamicResolver {
             inputConnection = resolveInputConnection(index, agentic.extensionClass),
             preference = resolvePreference(index),
             imeConstructor = resolveImeConstructor(index),
+            nativeUi = resolveNativeUi(index, agentic),
+        )
+    }
+
+    /**
+     * Resolves the native Rambler UI controller from the trigger's own `c.h()` guard:
+     * the UI manager field's declared class must carry the `AgenticDictationUiManager` log tag,
+     * the getter's enum must define IDLING/WAITING/LISTENING/PROCESSING, and the setter / speech
+     * level methods are recognized by shape (never by name). Returns null instead of throwing so
+     * an unrecognized build keeps working with the status pill.
+     */
+    fun resolveNativeUi(index: ClassIndex, agentic: AgenticTargets): NativeUiTargets? {
+        val ext = agentic.extensionClass
+        val fieldName = agentic.uiManagerField ?: return null
+        val getterName = agentic.uiStateGetter ?: return null
+        val uiType = ext.fields.firstOrNull { it.name == fieldName && !AccessFlags.STATIC.isSet(it.accessFlags) }
+            ?.type ?: return null
+        val uiDef = index.classByType(uiType) ?: return null
+        if (!uiDef.containsStringLiteral(UI_MANAGER_LOG_TAG)) return null
+        val enumType = uiDef.methods.firstOrNull { m ->
+            m.name == getterName && m.parameterTypes.isEmpty() && !m.isStatic()
+        }?.returnType ?: return null
+        val enumDef = index.classByType(enumType) ?: return null
+        if (enumDef.superclass != "Ljava/lang/Enum;") return null
+        val clinit = enumDef.methods.firstOrNull { it.name == "<clinit>" } ?: return null
+        if (NATIVE_UI_STATES.any { !clinit.containsString(it) }) return null
+
+        // x(fkw)V: delegates (state, …) to the RamblerUiManager AND stores it via this.s(fkw).
+        val setters = uiDef.methods.filter { m ->
+            !m.isStatic() && m.returnType == "V" && m.parameterTypes.map { it.toString() } == listOf(enumType) &&
+                m.hasInstruction { insn ->
+                    val r = insn.methodRef()
+                    r != null && r.definingClass != uiType && r.parameterTypes.size >= 2 &&
+                        r.parameterTypes.first().toString() == enumType
+                } &&
+                m.hasInstruction { insn ->
+                    val r = insn.methodRef()
+                    r != null && r.definingClass == uiType && r.returnType == "V" &&
+                        r.parameterTypes.map { it.toString() } == listOf(enumType)
+                }
+        }
+        val setter = setters.singleOrNull() ?: return null
+
+        // w(I)V: the only (I)V that gates on a UI state constant before forwarding the level.
+        val level = uiDef.methods.filter { m ->
+            !m.isStatic() && m.returnType == "V" && m.parameterTypes.map { it.toString() } == listOf("I") &&
+                m.hasInstruction { insn ->
+                    insn.opcode == Opcode.SGET_OBJECT && insn.fieldRef()?.type == enumType
+                }
+        }.singleOrNull()
+
+        val abort = ext.methods.filter { m ->
+            !m.isStatic() && m.returnType == "V" && m.parameterTypes.isEmpty() &&
+                m.containsString(ABORT_ANCHOR)
+        }.singleOrNull()
+
+        return NativeUiTargets(
+            uiManagerType = uiType,
+            stateEnumType = enumType,
+            setStateMethod = setter.name,
+            speechLevelMethod = level?.name,
+            abortMethod = abort,
         )
     }
 

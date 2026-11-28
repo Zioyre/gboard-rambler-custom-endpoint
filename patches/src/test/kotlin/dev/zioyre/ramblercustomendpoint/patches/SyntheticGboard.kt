@@ -77,23 +77,118 @@ internal object SyntheticGboard {
             const/4 v0, 0x0
             return-object v0
         .end method
-    """
+    """ + AGENTIC_ABORT
 
-    val UI_MANAGER = """
-        .class public Lfkj;
-        .super Ljava/lang/Object;
-        .method public final h()Lfkw;
-            .registers 2
+    /** fhv.x()V: `abortVoiceSession` (native header Close button), real 18.5.4 shape. */
+    const val AGENTIC_ABORT = """
+        .method public final x()V
+            .registers 7
+            const-string v4, "abortVoiceSession"
+            iget-object v6, p0, Lfhv;->c:Lfkj;
+            if-eqz v6, :done
             sget-object v0, Lfkw;->a:Lfkw;
-            return-object v0
+            invoke-virtual {v6, v0}, Lfkj;->x(Lfkw;)V
+            :done
+            return-void
         .end method
     """
 
-    val UI_STATE = """
+    /** fkj (AgenticDictationUiManager) with the 18.5.4 member shapes, including decoys. */
+    val UI_MANAGER = """
+        .class public Lfkj;
+        .super Ljava/lang/Object;
+        .field public final c:Lfku;
+        .field public final d:Ljava/util/concurrent/atomic/AtomicReference;
+
+        .method static constructor <clinit>()V
+            .registers 1
+            const-string v0, "com/google/android/apps/inputmethod/libs/agenticdictation/ui/AgenticDictationUiManager"
+            return-void
+        .end method
+
+        .method public final h()Lfkw;
+            .registers 2
+            iget-object v0, p0, Lfkj;->d:Ljava/util/concurrent/atomic/AtomicReference;
+            invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicReference;->get()Ljava/lang/Object;
+            move-result-object v0
+            check-cast v0, Lfkw;
+            return-object v0
+        .end method
+
+        .method public final s(Lfkw;)V
+            .registers 3
+            iget-object v0, p0, Lfkj;->d:Ljava/util/concurrent/atomic/AtomicReference;
+            invoke-virtual {v0, p1}, Ljava/util/concurrent/atomic/AtomicReference;->set(Ljava/lang/Object;)V
+            return-void
+        .end method
+
+        .method public final x(Lfkw;)V
+            .registers 4
+            iget-object v0, p0, Lfkj;->c:Lfku;
+            const/4 v1, 0x0
+            invoke-virtual {v0, p1, v1}, Lfku;->e(Lfkw;Lfkv;)V
+            invoke-virtual {p0, p1}, Lfkj;->s(Lfkw;)V
+            return-void
+        .end method
+
+        .method public final w(I)V
+            .registers 4
+            iget-object v0, p0, Lfkj;->c:Lfku;
+            iget-object v0, v0, Lfku;->e:Lfkw;
+            sget-object v1, Lfkw;->c:Lfkw;
+            if-eq v0, v1, :go
+            return-void
+            :go
+            invoke-virtual {p0}, Lfkj;->h()Lfkw;
+            return-void
+        .end method
+
+        .method public final A(ILjava/lang/Runnable;)V
+            .registers 3
+            return-void
+        .end method
+
+        .method public final q()V
+            .registers 2
+            sget-object v0, Lfkw;->c:Lfkw;
+            invoke-virtual {p0, v0}, Lfkj;->x(Lfkw;)V
+            return-void
+        .end method
+    """
+
+    private val STATE_NAMES = listOf("IDLING", "WAITING", "LISTENING", "PROCESSING", "RETRYING", "ERROR")
+
+    fun uiState(names: List<String> = STATE_NAMES): String {
+        val fields = names.indices.joinToString("\n") { ".field public static final enum ${'a' + it}:Lfkw;" }
+        val body = names.withIndex().joinToString("\n") { (i, n) ->
+            """
+            new-instance v0, Lfkw;
+            const-string v1, "$n"
+            const/16 v2, $i
+            invoke-direct {v0, v1, v2}, Lfkw;-><init>(Ljava/lang/String;I)V
+            sput-object v0, Lfkw;->${'a' + i}:Lfkw;
+            """.trimIndent()
+        }
+        return """
         .class public final enum Lfkw;
         .super Ljava/lang/Enum;
-        .field public static final enum a:Lfkw;
-    """
+        $fields
+
+        .method static constructor <clinit>()V
+            .registers 3
+            $body
+            return-void
+        .end method
+
+        .method private constructor <init>(Ljava/lang/String;I)V
+            .registers 3
+            invoke-direct {p0, p1, p2}, Ljava/lang/Enum;-><init>(Ljava/lang/String;I)V
+            return-void
+        .end method
+        """
+    }
+
+    val UI_STATE get() = uiState()
 
     val PCN = """
         .class public interface abstract Lpcn;
@@ -176,6 +271,10 @@ internal object SyntheticGboard {
     }
 
     fun all(): List<String> = listOf(AGENTIC, UI_MANAGER, UI_STATE, PCN, PCG, PREFERENCE)
+
+    /** Same model with a replaced UI state enum / UI manager (unrecognized-build scenarios). */
+    fun with(uiState: String = UI_STATE, uiManager: String = UI_MANAGER): List<String> =
+        listOf(AGENTIC, uiManager, uiState, PCN, PCG, PREFERENCE)
 }
 
 /** Field names only; values unused (lets the synthetic config mirror the real ABI). */

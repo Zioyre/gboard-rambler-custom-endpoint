@@ -51,6 +51,67 @@ class HookTransformationTest {
         assertEquals("I", t.preference.performClickMethod.name)
         assertEquals("j", t.preference.contextField)
         assertEquals("s", t.preference.intentField)
+        val n = t.nativeUi!!
+        assertEquals("Lfkj;", n.uiManagerType)
+        assertEquals("Lfkw;", n.stateEnumType)
+        assertEquals("x", n.setStateMethod) // not s(fkw) (store only) nor q() (onStartRecognition)
+        assertEquals("w", n.speechLevelMethod) // not A(ILjava/lang/Runnable;)
+        assertEquals("x()V", n.abortMethod!!.signature())
+        val v = Hooks.configValues(t)
+        assertEquals("fkw", v["UI_STATE_CLASS"])
+        assertEquals("x", v["UI_MANAGER_SET_STATE_METHOD"])
+        assertEquals("w", v["UI_MANAGER_SPEECH_LEVEL_METHOD"])
+        assertEquals("x", v["AGENTIC_ABORT_METHOD"])
+    }
+
+    @Test
+    fun nativeUiIsOptionalAndNeverBreaksThePatchOnUnrecognizedBuilds() {
+        // Enum without PROCESSING → no native UI, no abort hook, everything else still resolves.
+        val noProcessing = ListClassIndex(DexTestSupport.assemble(*SyntheticGboard.with(
+            uiState = SyntheticGboard.uiState(listOf("IDLING", "WAITING", "LISTENING")),
+        ).toTypedArray()))
+        val t1 = DynamicResolver.resolveAll(noProcessing)
+        assertNull(t1.nativeUi)
+        assertEquals("C()Z", t1.agentic.triggerMethod.signature())
+        val before = t1.agentic.extensionClass.methods.single { it.name == "x" }.instructionDump()
+        applyHooks(t1)
+        assertEquals(before, t1.agentic.extensionClass.methods.single { it.name == "x" }.instructionDump())
+        val v = Hooks.configValues(t1)
+        listOf("UI_STATE_CLASS", "UI_MANAGER_SET_STATE_METHOD", "UI_MANAGER_SPEECH_LEVEL_METHOD", "AGENTIC_ABORT_METHOD")
+            .forEach { assertEquals(it, "", v[it]) }
+
+        // UI manager without the AgenticDictationUiManager log tag → not trusted → no native UI.
+        val untagged = SyntheticGboard.UI_MANAGER.replace(
+            "com/google/android/apps/inputmethod/libs/agenticdictation/ui/AgenticDictationUiManager",
+            "something/else",
+        )
+        assertNull(DynamicResolver.resolveAll(
+            ListClassIndex(DexTestSupport.assemble(*SyntheticGboard.with(uiManager = untagged).toTypedArray())),
+        ).nativeUi)
+    }
+
+    @Test
+    fun abortHookIsAGuardedEarlyReturnThatFallsThroughToStock() {
+        val t = DynamicResolver.resolveAll(freshIndex())
+        val abort = t.nativeUi!!.abortMethod!!
+        val stockFirst = abort.implementation!!.instructions.first()
+        Hooks.installAbortHook(abort)
+        val insns = abort.implementation!!.instructions.toList()
+        assertEquals(Opcode.INVOKE_STATIC_RANGE, insns[0].opcode)
+        val ref = (insns[0] as ReferenceInstruction).reference as MethodReference
+        assertEquals(RUNTIME_TYPE, ref.definingClass)
+        assertEquals("onAbortVoiceSession", ref.name)
+        assertEquals(listOf("Ljava/lang/Object;"), ref.parameterTypes.map { it.toString() })
+        assertEquals("Z", ref.returnType)
+        assertEquals(Opcode.MOVE_RESULT, insns[1].opcode)
+        assertEquals(Opcode.IF_EQZ, insns[2].opcode)
+        assertEquals(Opcode.RETURN_VOID, insns[3].opcode)
+        assertSame(stockFirst, insns[4])
+        val rt = DexTestSupport.roundTrip(t.agentic.extensionClass)
+        DexTestSupport.assertBranchesValid(rt)
+        val branch = rt.methods.single { it.name == "x" }.implementation!!.instructions.toList()[2] as Instruction21t
+        // if-eqz(2) + return-void(1) → lands on the stock first instruction.
+        assertEquals(3, branch.codeOffset)
     }
 
     @Test
@@ -95,11 +156,11 @@ class HookTransformationTest {
     fun applyHooksIsIdempotent() {
         val t = DynamicResolver.resolveAll(freshIndex())
         applyHooks(t)
-        val counts = listOf(t.agentic.triggerMethod, t.agentic.activateMethod, t.agentic.deactivateMethod!!,
-            t.preference.performClickMethod).map { it.implementation!!.instructions.size }
+        fun sizes() = listOf(t.agentic.triggerMethod, t.agentic.activateMethod, t.agentic.deactivateMethod!!,
+            t.preference.performClickMethod, t.nativeUi!!.abortMethod!!).map { it.implementation!!.instructions.size }
+        val counts = sizes()
         applyHooks(t)
-        assertEquals(counts, listOf(t.agentic.triggerMethod, t.agentic.activateMethod,
-            t.agentic.deactivateMethod!!, t.preference.performClickMethod).map { it.implementation!!.instructions.size })
+        assertEquals(counts, sizes())
     }
 
     @Test
@@ -111,9 +172,12 @@ class HookTransformationTest {
         val after = t.agentic.extensionClass.methods.associate { it.signature() to it.instructionDump() }
         val changed = before.keys.filter { before[it] != after[it] }.toSet()
         assertEquals(
-            setOf("C()Z", "I(Landroid/view/inputmethod/EditorInfo;)V", "hj()V"),
+            setOf("C()Z", "I(Landroid/view/inputmethod/EditorInfo;)V", "hj()V", "x()V"),
             changed,
         )
+        // The native UI controller itself is only called, never modified.
+        val ui = index.mutable("Lfkj;")
+        assertTrue(ui.methods.none { Hooks.isHooked(it) })
         assertEquals(before["hU()V"], after["hU()V"])
         assertEquals(before.keys, after.keys) // no methods added/renamed on Gboard classes
     }

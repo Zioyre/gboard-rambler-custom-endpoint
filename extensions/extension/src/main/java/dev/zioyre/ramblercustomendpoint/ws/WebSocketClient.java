@@ -84,6 +84,17 @@ public final class WebSocketClient {
     private final Options options;
     private final Listener listener;
     private final Object writeLock = new Object();
+
+    /** Test seam: observes the thread of every socket write (main-thread I/O regression tests). */
+    public interface IoObserver {
+        void onSocketWrite(int opcode);
+    }
+
+    private static volatile IoObserver ioObserver;
+
+    public static void setIoObserverForTesting(IoObserver observer) {
+        ioObserver = observer;
+    }
     private final AtomicBoolean finished = new AtomicBoolean(false);
 
     private volatile Socket socket;
@@ -239,6 +250,10 @@ public final class WebSocketClient {
         OutputStream o = out;
         if (o == null) {
             return false;
+        }
+        IoObserver obs = ioObserver;
+        if (obs != null) {
+            obs.onSocketWrite(opcode);
         }
         try {
             byte[] mask = new byte[4];

@@ -35,6 +35,13 @@ public final class CustomEndpointConfig {
     public static String PREF_CONTEXT_FIELD = "j";
     public static String PREF_INTENT_FIELD = "s";
 
+    // Native Rambler UI (AgenticDictationUiManager fkj / state enum fkw) bindings. Empty string =
+    // not resolved on this build → the status pill fallback is used.
+    public static String UI_STATE_CLASS = "fkw";
+    public static String UI_MANAGER_SET_STATE_METHOD = "x";
+    public static String UI_MANAGER_SPEECH_LEVEL_METHOD = "w";
+    public static String AGENTIC_ABORT_METHOD = "x";
+
     private CustomEndpointConfig() {
     }
 }

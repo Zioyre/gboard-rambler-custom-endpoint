@@ -61,6 +61,13 @@ class RealApkVerificationTest {
         assertEquals("I()V", t.preference.performClickMethod.signature())
         assertEquals("j", t.preference.contextField)
         assertEquals("s", t.preference.intentField)
+        with(t.nativeUi!!) {
+            assertEquals("Lfkj;", uiManagerType)
+            assertEquals("Lfkw;", stateEnumType)
+            assertEquals("x", setStateMethod)
+            assertEquals("w", speechLevelMethod)
+            assertEquals("x()V", abortMethod?.signature())
+        }
 
         // The Java defaults in CustomEndpointConfig must equal the real 18.5.4 bindings.
         val v = Hooks.configValues(t)
@@ -73,6 +80,8 @@ class RealApkVerificationTest {
                 "PCN_TEXT_BEFORE_CURSOR_METHOD" to "L", "PCN_TEXT_AFTER_CURSOR_METHOD" to "K",
                 "PCN_SELECTED_TEXT_METHOD" to "J", "PCN_GET_EDITOR_INFO_METHOD" to "k",
                 "PREF_CONTEXT_FIELD" to "j", "PREF_INTENT_FIELD" to "s",
+                "UI_STATE_CLASS" to "fkw", "UI_MANAGER_SET_STATE_METHOD" to "x",
+                "UI_MANAGER_SPEECH_LEVEL_METHOD" to "w", "AGENTIC_ABORT_METHOD" to "x",
             ),
             v,
         )
@@ -83,7 +92,11 @@ class RealApkVerificationTest {
         val all = classes
         assumeTrue("Gboard 18.5.4 APK not present in .test-assets", all != null)
         val index = ListClassIndex(all!!)
-        val watched = listOf("Lfhv;", "Landroidx/preference/Preference;", "Loki;", "Lkrm;", "Lktd;")
+        val watched = listOf(
+            "Lfhv;", "Landroidx/preference/Preference;", "Loki;", "Lkrm;", "Lktd;",
+            // Native Rambler UI classes: called, never modified (RE hooks fkt/fkl, not these).
+            "Lfkj;", "Lflj;", "Lfku;", "Lfln;", "Lflb;", "Lfkw;",
+        )
         val before = watched.associateWith { type ->
             index.classByType(type)!!.methods.associate { it.signature() to it.instructionDump() }
         }
@@ -99,6 +112,7 @@ class RealApkVerificationTest {
                 "Lfhv;->C()Z",
                 "Lfhv;->I(Landroid/view/inputmethod/EditorInfo;)V",
                 "Lfhv;->hj()V",
+                "Lfhv;->x()V",
                 "Landroidx/preference/Preference;->I()V",
             ),
             changed,

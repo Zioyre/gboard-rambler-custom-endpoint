@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.inputmethod.EditorInfo;
+import android.widget.Toast;
 
 import dev.zioyre.ramblercustomendpoint.audio.AudioRecordSource;
 import dev.zioyre.ramblercustomendpoint.audio.PcmSource;
@@ -21,6 +22,10 @@ import dev.zioyre.ramblercustomendpoint.protocol.StartMessageBuilder;
 import dev.zioyre.ramblercustomendpoint.session.DictationSession;
 import dev.zioyre.ramblercustomendpoint.session.SessionController;
 import dev.zioyre.ramblercustomendpoint.text.EditorBridge;
+import dev.zioyre.ramblercustomendpoint.ui.DictationFeedback;
+import dev.zioyre.ramblercustomendpoint.ui.NativeFeedback;
+import dev.zioyre.ramblercustomendpoint.ui.NativeRamblerUi;
+import dev.zioyre.ramblercustomendpoint.ui.OverlayFeedback;
 import dev.zioyre.ramblercustomendpoint.ui.StatusOverlay;
 
 import java.lang.ref.WeakReference;
@@ -77,12 +82,24 @@ public final class CustomEndpointRuntime {
     private static SessionController activeController;
     private static StatusOverlay overlay;
     private static Context overlayHost;
+    private static volatile NativeFeedback.Toaster toasterOverride;
+    private static volatile boolean nativeUiDisabledForTesting;
 
     private CustomEndpointRuntime() {
     }
 
     public static void setEnvironmentForTesting(Environment testEnv) {
         env = testEnv == null ? DEFAULT_ENV : testEnv;
+    }
+
+    /** Test seam: capture native-UI Toast messages. */
+    public static void setToasterForTesting(NativeFeedback.Toaster toaster) {
+        toasterOverride = toaster;
+    }
+
+    /** Test seam: behave as if this Gboard build had no native Rambler UI bindings. */
+    public static void setNativeUiDisabledForTesting(boolean disabled) {
+        nativeUiDisabledForTesting = disabled;
     }
 
     public static synchronized void resetForTesting() {
@@ -97,6 +114,9 @@ public final class CustomEndpointRuntime {
         appContext = null;
         extensionRef = new WeakReference<>(null);
         imeRef = new WeakReference<>(null);
+        toasterOverride = null;
+        nativeUiDisabledForTesting = false;
+        NativeRamblerUi.resetForTesting();
     }
 
     // --- Hook: LatinIME.<init>()V (before return-void) ---------------------------------------
@@ -155,6 +175,31 @@ public final class CustomEndpointRuntime {
         }
     }
 
+    // --- Hook: AgenticDictationExtension.abortVoiceSession() x()V (index 0) -----------------
+
+    /**
+     * Called first thing in {@code abortVoiceSession}, which the native Rambler header's Close
+     * button runs. When a custom-endpoint session is active it is cancelled (microphone and
+     * socket are released off the main thread) and {@code true} skips Google's abort path
+     * entirely. Otherwise returns {@code false} and stock Rambler handles its own session.
+     */
+    public static boolean onAbortVoiceSession(Object agenticExtension) {
+        try {
+            DictationSession s;
+            synchronized (CustomEndpointRuntime.class) {
+                s = activeSession;
+            }
+            if (s == null || s.isTerminal()) {
+                return false;
+            }
+            s.cancel();
+            return true;
+        } catch (Throwable t) {
+            logWarning("onAbortVoiceSession failed", t);
+            return false;
+        }
+    }
+
     // --- Hook: AgenticDictationExtension trigger C()Z (index 0) ------------------------------
 
     /**
@@ -192,18 +237,25 @@ public final class CustomEndpointRuntime {
             if (!enabled) {
                 return false; // Google Rambler (default): stock path, zero interference.
             }
+            NativeRamblerUi nativeUi = nativeUiDisabledForTesting
+                    ? null : NativeRamblerUi.bind(agenticExtension);
             if (isStockRamblerBusy(agenticExtension)) {
-                // A Google Rambler session started before the toggle flipped: let stock stop it.
-                return false;
+                if (nativeUi != null && NativeRamblerUi.isOurLeftover(agenticExtension)) {
+                    // Our own header was left non-idle (no Google session): reset and go on.
+                    nativeUi.setState(NativeRamblerUi.IDLING);
+                } else {
+                    // A Google Rambler session started before the toggle flipped: let stock stop it.
+                    return false;
+                }
             }
-            StatusOverlay ui = overlayFor(uiHost);
+            DictationFeedback ui = feedbackFor(nativeUi, uiHost, ctx, settings);
             EndpointUrl endpoint = EndpointUrl.parseOrNull(settings.url);
             if (endpoint == null) {
-                ui.flash("Custom endpoint: set a valid ws:// or wss:// gateway URL in settings", 3500);
+                ui.error("Custom endpoint: set a valid ws:// or wss:// gateway URL in settings");
                 return true; // Enabled ⇒ never fall back to Google silently.
             }
             if (ctx == null || !env.hasRecordAudioPermission(ctx)) {
-                ui.flash("Custom endpoint: microphone permission is not granted to Gboard", 3500);
+                ui.error("Custom endpoint: microphone permission is not granted to Gboard");
                 return true;
             }
             startSession(agenticExtension, uiHost, ctx, settings, endpoint, ui);
@@ -227,7 +279,7 @@ public final class CustomEndpointRuntime {
     }
 
     private static void startSession(Object ext, Context host, Context ctx,
-            CustomEndpointSettings.Snapshot settings, EndpointUrl endpoint, StatusOverlay ui) {
+            CustomEndpointSettings.Snapshot settings, EndpointUrl endpoint, DictationFeedback ui) {
         EditorBridge editor = EditorBridge.forExtension(ext, host);
         EditorInfo info = activeEditorInfo;
         if (info == null && editor != null) {
@@ -281,6 +333,13 @@ public final class CustomEndpointRuntime {
         synchronized (CustomEndpointRuntime.class) {
             activeSession = session;
             activeController = controller;
+        }
+        // Show the native header (WAITING) synchronously, before the trigger returns, so Rambler
+        // Enhancements' Spacebar hold-to-talk immediately reads LISTENING/WAITING from fkj.h().
+        try {
+            ui.connecting();
+        } catch (Throwable t) {
+            logWarning("connecting UI failed", t);
         }
         session.start();
     }
@@ -341,6 +400,41 @@ public final class CustomEndpointRuntime {
         }
         boolean samePkg = a.packageName == null ? b.packageName == null : a.packageName.equals(b.packageName);
         return !samePkg || a.fieldId != b.fieldId;
+    }
+
+    /**
+     * Gboard's native Rambler UI when it binds on this build, otherwise the status pill. The pill
+     * is created lazily, only if the native UI fails, so both are never shown at once.
+     */
+    private static DictationFeedback feedbackFor(NativeRamblerUi nativeUi, final Context uiHost,
+            Context ctx, final CustomEndpointSettings.Snapshot settings) {
+        if (nativeUi == null) {
+            return new OverlayFeedback(overlayFor(uiHost), settings.statusOverlay);
+        }
+        return new NativeFeedback(nativeUi,
+                () -> new OverlayFeedback(overlayFor(uiHost), settings.statusOverlay),
+                toaster(ctx != null ? ctx : uiHost));
+    }
+
+    private static NativeFeedback.Toaster toaster(Context ctx) {
+        NativeFeedback.Toaster override = toasterOverride;
+        if (override != null) {
+            return override;
+        }
+        final Context c = ctx == null ? appContext
+                : (ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx);
+        return text -> {
+            if (c == null) {
+                return;
+            }
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    Toast.makeText(c, text, Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                    // No looper / window: nothing else to do.
+                }
+            });
+        };
     }
 
     private static synchronized StatusOverlay overlayFor(Context host) {

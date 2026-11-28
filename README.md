@@ -40,12 +40,30 @@ All settings are stored in a private `SharedPreferences` file (`rambler_custom_e
 | Append-only | **on** | `before_cursor`, `after_cursor` and `selected_text` are always empty strings |
 | Forward personal dictionary | **off** | RE voice dictionary (if installed) plus the Android user dictionary, at most 500 words |
 | Apply RE text pipeline | on | Runs RE's `processCommitText` (snippets, find & replace, trailing-period strip, voice send/search, stats & history) |
-| Status pill | on | Listening / Processing overlay with an RMS level meter. It hosts RE's Hex waveform while listening when RE is installed. |
+| Fallback status pill | on | Only used when Gboard's native Rambler header cannot be driven on this build (see *Native Rambler UI*). Listening / Processing overlay with an RMS level meter; hosts RE's Hex waveform when RE is installed. |
 | **Test Connection** | | `GET /v1/rambler/health`. Shows status, protocol version, active and available modes, backends and latency. |
 
 Password fields and fields flagged `IME_FLAG_NO_PERSONALIZED_LEARNING` never forward surrounding text or hints, whatever these settings say.
 
-**Taps while the custom endpoint is on:** tap 1 starts listening, tap 2 stops and waits for the final text, and a tap while it is processing cancels. Switching to another text field or closing the keyboard cancels the session and releases the microphone.
+**Taps while the custom endpoint is on:** tap 1 starts listening, tap 2 stops and waits for the final text, and a tap while it is processing cancels. The native Rambler header's **Stop** button stops, its **Close** button cancels. Switching to another text field or closing the keyboard cancels the session and releases the microphone.
+
+### Native Rambler UI (v1.0.3)
+
+Custom-endpoint dictations drive **Gboard's own Rambler UI controller** (`AgenticDictationUiManager`, `fkj` in 18.5.4, reached through `AgenticDictationExtension.c`) instead of drawing a floating pill. You get the stock Rambler header, light bar, animations and Stop / Close buttons, plus Rambler Enhancements' Hex waveforms and Spacebar hold-to-talk.
+
+| Session | Native call | What happens |
+|---|---|---|
+| connecting (synchronously, inside the tap) | `fkj.x(WAITING)` | header appears |
+| listening | `fkj.x(LISTENING)` | listening light bar (RE: Dot Scope / Android Wave) |
+| mic level 0–100 | `fkj.w(level)` | light-bar level → `fkt.f(I, fkl, View)`, RE's waveform hook |
+| processing (gateway / LLM cleanup) | `fkj.x(PROCESSING)` | processing animation (RE: Flow / Pulse / Sweep) |
+| final / cancelled / error | `fkj.x(IDLING)` | header hidden; errors and "No speech detected" are Toasts (the native ERROR state would offer Google's *Retry*) |
+
+- `fkj.x(fkw)` is `RamblerUiManager.updateUiState(state, null)` (posted to Gboard's main executor) plus the `AtomicReference` that `fkj.h()` returns, so RE's `RamblerSpacebarTrigger` sees `LISTENING`/`WAITING` and its release-to-stop calls `fhv.C()`, which our trigger hook turns into `stop()`.
+- **Stop** (`push_to_ramble`) is a key event → `fhr(…, 0).run()` → `fhv.C()` → our trigger hook → `session.stop()`.
+- **Close** (`ramble_close`) runs `fhr(…, 2)` → `fhv.x()` = `abortVoiceSession`. A new index-0 guard cancels our session and returns early, so Google's abort path never runs for custom sessions; with no custom session it falls through to stock.
+- `stop()` / `cancel()` only flip state on the calling (main) thread; every socket write runs on the session thread.
+- If the bindings are missing or a native call throws, the session switches to the status pill after setting the header back to `IDLING`. The two are never shown together. If we left the header non-idle (for example after a crash) the next tap resets it instead of handing it to Google.
 
 ## Architecture
 
@@ -60,7 +78,10 @@ extensions/extension/   zero-dependency Android extension (.rve, ~100 KB, pure A
   audio/AudioRecordSource      AudioRecord 16 kHz mono PCM16, 80 ms = 2560-byte frames
   audio/LevelMeter, SilenceDetector  RMS → 0–100 level, silence auto-stop
   session/DictationSession     Protocol v1 state machine (buffers audio until `ready`)
-  session/SessionController    composing preview / final commit / overlay
+  session/SessionController    single atomic final commit + feedback (native header or pill)
+  ui/NativeRamblerUi           reflection-only driver for fkj.x(fkw) / fkj.w(I) / fkj.h()
+  ui/NativeFeedback            native Rambler UI with automatic pill fallback (never both)
+  ui/StatusOverlay             fallback pill
   text/EditorBridge            Gboard's InputConnection wrapper via reflection, standard IC fallback
   bridge/RamblerEnhancementsBridge  optional reflection-only interop with RE
 patches/                Morphe patches (Kotlin)
@@ -77,6 +98,8 @@ patches/                Morphe patches (Kotlin)
 | Rambler trigger `fhv.C()Z` | the only `()Z` method containing `"maybeShowOnboardingOrEduAndProceed"` | index 0: `if (interceptTrigger(this)) return true;`, otherwise falls through to stock |
 | `onActivateInternal` `fhv.I(EditorInfo)V` | `(EditorInfo)V` method containing `"onActivateInternal"` | index 0: `invoke-static/range {p0 .. p1} onActivate` (observe only; the method has 26 registers) |
 | `onDeactivate` `fhv.hj()V` | `()V` method containing `"onDeactivate"` | index 0: `onDeactivate(this)` (observe only; cancels an open mic) |
+| `abortVoiceSession` `fhv.x()V` (native header Close) | `()V` method containing `"abortVoiceSession"`; only when the native UI resolves | index 0: `if (onAbortVoiceSession(this)) return;` (true only while a custom session is active) |
+| Native UI `fkj.x(fkw)` / `fkj.w(I)` | declared type of the trigger's `c.h()` field; class must carry the `…/agenticdictation/ui/AgenticDictationUiManager` log tag, the getter's enum must define IDLING/WAITING/LISTENING/PROCESSING; setter = the `(enum)V` that delegates `(enum, …)` to another class and stores via its own `(enum)V`; level = the only `(I)V` that reads an enum constant | none. Called by reflection; names written into `CustomEndpointConfig` (empty → pill fallback) |
 | `androidx.preference.Preference.I()V` (performClick) | the only `()V` method calling `Context.startActivity(Intent)` | index 0: `if (maybeLaunch(this)) return;`, true **only** for `dev.zioyre.ramblercustomendpoint.OPEN_SETTINGS` |
 | InputConnection wrapper `pcn` / `pcg` | the class with `InputConnectionWrapper.commitText` traces that implements an interface returned by a no-arg method on the extension (`fhv.u()Lpcn;`) | none. Method names (`q`/`E`/`u`/`L`/`K`/`J`/`k`) are written into `CustomEndpointConfig` |
 
@@ -85,7 +108,7 @@ All four Gboard call sites of `C()` (mic key `D(fkh)`, `m(ohe)`, `fhr.run()`, `f
 ### Coexistence guarantees
 
 - **No method is renamed, wrapped or added on any Gboard class.** Hooks are pure index-0 prepends, so other packs' fingerprints keep matching and their own index-0 hooks stack in either patch order. Both orders are covered by unit tests.
-- **GboardWu v4.5.0:** `oki.g()`, `fhv.hU()`, `krm.g()`, `krm.e()`, `ktd.d()` and the `VoiceSettingsFragment` wrappers are never touched. `RealApkVerificationTest` asserts that, on the real APK, the only methods that change are `fhv.C`, `fhv.I`, `fhv.hj` and `Preference.I`.
+- **GboardWu v4.5.0:** `oki.g()`, `fhv.hU()`, `krm.g()`, `krm.e()`, `ktd.d()` and the `VoiceSettingsFragment` wrappers are never touched. `RealApkVerificationTest` asserts that, on the real APK, the only methods that change are `fhv.C`, `fhv.I`, `fhv.hj`, `fhv.x` and `Preference.I`, and that the native UI classes (`fkj`, `flj`, `fku`, `fln`, `flb`, `fkw`) are byte-identical. Neither GboardWu nor RE modifies `fhv.x`.
 - **Rambler Enhancements v1.3.8:** RE's resolvers still find exactly one `(IILjava/lang/CharSequence;)Z` commit call, one trigger method, one `onActivateInternal` and one `onDeactivate`. In the patched APK, RE's hooks and ours sit next to each other in `fhv.I`, `fhv.hj` and `Preference.I`. RE's launcher handles only its own action and ours handles only ours.
 - **Unique identifiers:** the `dev.zioyre.ramblercustomendpoint` namespace, the `…OPEN_SETTINGS` action, a non-exported `CustomEndpointSettingsActivity` (made explicit with `context.getPackageName()` at click time, so it survives GboardWu's *Package Rename*), the `pref_rce_*` keys and `rce_*` strings.
 - **Off means off:** with the Google Rambler backend selected, `interceptTrigger` reads one boolean and returns `false`. If the custom endpoint is selected but unusable (bad URL, no mic permission, internal error), the tap is consumed and an error is shown. It never falls back to Google silently.
@@ -105,7 +128,7 @@ export JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/Android/Sdk
 
 ## Tests
 
-- **Extension (JUnit + Robolectric, SDK 36):** a real loopback TCP RFC 6455 server speaking Protocol v1 drives `start → ready → binary PCM → partial → stop → processing → final`. Other cases cover pre-ready buffering, silence auto-stop, `cancel`, server `error`, 401, unreachable host, ping/pong and close. Further tests cover the health check (including a chunked body), the settings defaults and privacy filters, the RMS meter, the silence detector, append spacing, all hook entry points against fake Gboard objects that use the real 18.5.4 member names, the RE text-pipeline interop and the launcher.
+- **Extension (JUnit + Robolectric, SDK 36):** a real loopback TCP RFC 6455 server speaking Protocol v1 drives `start → ready → binary PCM → partial → stop → processing → final`. Other cases cover pre-ready buffering, silence auto-stop, `cancel`, server `error`, 401, unreachable host, ping/pong and close. Further tests cover the health check (including a chunked body), the settings defaults and privacy filters, the RMS meter, the silence detector, append spacing, all hook entry points against fake Gboard objects that use the real 18.5.4 member names, the RE text-pipeline interop and the launcher. `NativeRamblerUiTest` drives a fake `fhv`/`flj extends fkj`/`fkw` with the real 18.5.4 member names through a full session (WAITING → LISTENING → levels → PROCESSING → IDLING), header Stop and Close, RE's Spacebar hold/release state reads, the pill fallback (at start and mid-session), errors, and checks that no socket write ever runs on the main thread.
 - **Patches (JUnit):** the catalog and compatibility, resolver and hooks on a synthetic DEX assembled from smali, and branch and DexPool round-trip validation. Coexistence is tested with RE-style hooks and GboardWu's `hU()` wrapper in both orders. A further test checks the extension ABI against the built `.rve`.
 - **Real APK (optional):** `RealApkVerificationTest` runs the production resolver and hooks on `.test-assets/xapk-extracted/com.google.android.inputmethod.latin.apk` (or `$RCE_GBOARD_APK`). It is skipped when the APK is absent, as in CI.
 
