@@ -1,4 +1,5 @@
 import org.gradle.jvm.tasks.Jar
+import java.util.zip.ZipFile
 
 group = "dev.zioyre.ramblercustomendpoint"
 
@@ -52,6 +53,20 @@ tasks {
             project(":extensions:extension").layout.buildDirectory
                 .file("morphe/extensions/rambler-custom-endpoint.rve").get().asFile.absolutePath,
         )
+    }
+
+    matching { it.name == "buildAndroid" }.configureEach {
+        // Never let :patches:test -> :patches:jar overwrite classes.dex after buildAndroid.
+        mustRunAfter(named<Test>("test"), named<Jar>("jar"))
+        doLast {
+            val mpp = layout.buildDirectory.file("libs/patches-${project.version}.mpp").get().asFile
+            check(mpp.isFile) { "Expected Android patch bundle at $mpp" }
+            ZipFile(mpp).use { zip ->
+                check(zip.getEntry("classes.dex") != null) {
+                    "Android patch bundle $mpp is missing classes.dex (Morphe Manager requires it)"
+                }
+            }
+        }
     }
 
     register<JavaExec>("generatePatchesList") {
