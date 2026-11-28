@@ -110,7 +110,8 @@ public class ProtocolIntegrationTest {
             assertTrue(cb.await(8000));
             assertEquals("I was thinking we should ship it tomorrow.", cb.finalText);
             assertEquals(5, gw.receivedBinarySizes.size());
-            assertEquals(Arrays.asList("start", "stop"), gw.events.subList(0, 2));
+            List<String> eventsSnapshot = new java.util.ArrayList<>(gw.events);
+            assertEquals(Arrays.asList("start", "stop"), eventsSnapshot.subList(0, 2));
         }
     }
 

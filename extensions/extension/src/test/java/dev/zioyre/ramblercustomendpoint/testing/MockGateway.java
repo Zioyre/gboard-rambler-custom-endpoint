@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -49,10 +50,10 @@ public final class MockGateway implements Closeable {
     private final ServerSocket server;
     private final Thread acceptThread;
 
-    public final List<String> receivedText = Collections.synchronizedList(new ArrayList<>());
-    public final List<Integer> receivedBinarySizes = Collections.synchronizedList(new ArrayList<>());
-    public final List<String> events = Collections.synchronizedList(new ArrayList<>());
-    public final List<String> violations = Collections.synchronizedList(new ArrayList<>());
+    public final List<String> receivedText = new CopyOnWriteArrayList<>();
+    public final List<Integer> receivedBinarySizes = new CopyOnWriteArrayList<>();
+    public final List<String> events = new CopyOnWriteArrayList<>();
+    public final List<String> violations = new CopyOnWriteArrayList<>();
     public volatile Map<String, String> lastRequestHeaders = Collections.emptyMap();
     public volatile String lastRequestPath;
     public volatile boolean pongReceived;
