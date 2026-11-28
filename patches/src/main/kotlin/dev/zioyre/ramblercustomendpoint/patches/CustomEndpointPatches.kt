@@ -57,4 +57,5 @@ internal fun applyHooks(targets: ResolvedTargets) {
     a.deactivateMethod?.let { if (!Hooks.isHooked(it)) Hooks.installDeactivateHook(it) }
     val click = targets.preference.performClickMethod
     if (!Hooks.isHooked(click)) Hooks.installPreferenceLaunchHook(click)
+    targets.imeConstructor?.let { if (!Hooks.isHooked(it)) Hooks.installImeCreatedHook(it) }
 }

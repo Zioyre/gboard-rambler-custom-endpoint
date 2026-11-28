@@ -187,7 +187,7 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
         }
     }
 
-    /** User tapped stop (or silence auto-stop fired). Idempotent. */
+    /** User tapped stop (or silence auto-stop fired). Idempotent; safe to call on the main thread. */
     public void stop() {
         AudioStreamer streamer;
         synchronized (lock) {
@@ -196,24 +196,30 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
             }
             state = State.PROCESSING;
             streamer = audio;
-        }
-        if (streamer != null) {
-            streamer.stop();
-        }
-        synchronized (lock) {
-            if (ready) {
-                flushPendingLocked();
-                sendStopLocked();
-            }
-            // else: stop is sent right after 'ready' arrives.
             finalTimeout = schedule(() -> fail("timeout",
                     "Gateway did not return a final transcript in time", true),
                     config.finalTimeoutMs);
         }
         dispatchState(State.PROCESSING);
+        final AudioStreamer toStop = streamer;
+        post(() -> {
+            if (toStop != null) {
+                toStop.stop();
+            }
+            synchronized (lock) {
+                if (state != State.PROCESSING) {
+                    return;
+                }
+                if (ready) {
+                    flushPendingLocked();
+                    sendStopLocked();
+                }
+                // else: stop is sent right after 'ready' arrives.
+            }
+        });
     }
 
-    /** Abort without committing anything. Idempotent; no callbacks except the state change. */
+    /** Abort without committing anything. Idempotent; safe to call on the main thread. */
     public void cancel() {
         AudioStreamer streamer;
         WebSocketClient client;
@@ -227,15 +233,19 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
             pending.clear();
             cancelTimersLocked();
         }
-        if (streamer != null) {
-            streamer.stop();
-        }
-        if (client != null) {
-            sendCancelQuietly(client);
-            client.close(WebSocketClient.CLOSE_NORMAL, "cancelled");
-        }
         dispatchState(State.CANCELLED);
-        shutdownTimerLater();
+        final AudioStreamer toStop = streamer;
+        final WebSocketClient toClose = client;
+        post(() -> {
+            if (toStop != null) {
+                toStop.stop();
+            }
+            if (toClose != null) {
+                sendCancelQuietly(toClose);
+                toClose.close(WebSocketClient.CLOSE_NORMAL, "cancelled");
+            }
+            shutdownTimerLater();
+        });
     }
 
     // --- AudioStreamer.Sink -------------------------------------------------------------------
@@ -419,15 +429,19 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
             pending.clear();
             cancelTimersLocked();
         }
-        if (streamer != null) {
-            streamer.stop();
-        }
-        if (client != null) {
-            client.close(WebSocketClient.CLOSE_NORMAL, "client error");
-        }
         callbackExecutor.execute(() -> callbacks.onError(this, code, message, retryable));
         dispatchState(State.FAILED);
-        shutdownTimerLater();
+        final AudioStreamer toStop = streamer;
+        final WebSocketClient toClose = client;
+        post(() -> {
+            if (toStop != null) {
+                toStop.stop();
+            }
+            if (toClose != null) {
+                toClose.close(WebSocketClient.CLOSE_NORMAL, "client error");
+            }
+            shutdownTimerLater();
+        });
     }
 
     private void flushPendingLocked() {

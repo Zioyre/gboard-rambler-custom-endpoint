@@ -51,6 +51,8 @@ internal data class ResolvedTargets(
     val agentic: AgenticTargets,
     val inputConnection: InputConnectionTargets,
     val preference: PreferenceTargets,
+    /** Optional `LatinIME.<init>()V` hook so the status overlay always reaches the live IME window. */
+    val imeConstructor: MutableMethod? = null,
 )
 
 /**
@@ -72,6 +74,7 @@ internal object DynamicResolver {
     private const val CHAR_SEQUENCE_TYPE = "Ljava/lang/CharSequence;"
     private const val OBJECT_TYPE = "Ljava/lang/Object;"
     internal const val ANDROIDX_PREFERENCE_TYPE = "Landroidx/preference/Preference;"
+    internal const val LATIN_IME_TYPE = "Lcom/android/inputmethod/latin/LatinIME;"
 
     fun resolveAll(index: ClassIndex): ResolvedTargets {
         val agentic = resolveAgentic(index)
@@ -79,7 +82,16 @@ internal object DynamicResolver {
             agentic = agentic,
             inputConnection = resolveInputConnection(index, agentic.extensionClass),
             preference = resolvePreference(index),
+            imeConstructor = resolveImeConstructor(index),
         )
+    }
+
+    fun resolveImeConstructor(index: ClassIndex): MutableMethod? {
+        if (index.classByType(LATIN_IME_TYPE) == null) return null
+        val cls = index.mutable(LATIN_IME_TYPE)
+        return cls.methods.singleOrNull { m ->
+            m.name == "<init>" && m.parameterTypes.isEmpty() && m.returnType == "V"
+        }
     }
 
     fun resolveAgentic(index: ClassIndex): AgenticTargets {

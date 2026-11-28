@@ -2,8 +2,10 @@ package dev.zioyre.ramblercustomendpoint;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -68,6 +70,7 @@ public final class CustomEndpointRuntime {
 
     private static volatile Environment env = DEFAULT_ENV;
     private static volatile WeakReference<Object> extensionRef = new WeakReference<>(null);
+    private static volatile WeakReference<InputMethodService> imeRef = new WeakReference<>(null);
     private static volatile EditorInfo activeEditorInfo;
     private static volatile Context appContext;
     private static DictationSession activeSession;
@@ -93,6 +96,23 @@ public final class CustomEndpointRuntime {
         activeEditorInfo = null;
         appContext = null;
         extensionRef = new WeakReference<>(null);
+        imeRef = new WeakReference<>(null);
+    }
+
+    // --- Hook: LatinIME.<init>()V (before return-void) ---------------------------------------
+
+    public static void onImeCreated(InputMethodService ime) {
+        try {
+            if (ime != null) {
+                imeRef = new WeakReference<>(ime);
+                Context app = ime.getApplicationContext();
+                if (app != null) {
+                    appContext = app;
+                }
+            }
+        } catch (Throwable t) {
+            logWarning("onImeCreated failed", t);
+        }
     }
 
     public static synchronized DictationSession activeSessionForTesting() {
@@ -150,6 +170,7 @@ public final class CustomEndpointRuntime {
         try {
             synchronized (CustomEndpointRuntime.class) {
                 if (activeSession != null && !activeSession.isTerminal()) {
+                    enabled = true; // Active custom session: never fall through to Google on error.
                     DictationSession.State s = activeSession.state();
                     if (s == DictationSession.State.PROCESSING) {
                         activeSession.cancel();
@@ -163,7 +184,9 @@ public final class CustomEndpointRuntime {
                 extensionRef = new WeakReference<>(agenticExtension);
             }
             Context host = hostContext(agenticExtension);
-            Context ctx = host != null ? host : appContext;
+            InputMethodService ime = resolveIme(host);
+            Context uiHost = ime != null ? ime : (host != null ? host : appContext);
+            Context ctx = host != null ? host : (ime != null ? ime : appContext);
             CustomEndpointSettings.Snapshot settings = CustomEndpointSettings.read(ctx);
             enabled = settings.enabled;
             if (!enabled) {
@@ -173,7 +196,7 @@ public final class CustomEndpointRuntime {
                 // A Google Rambler session started before the toggle flipped: let stock stop it.
                 return false;
             }
-            StatusOverlay ui = overlayFor(host != null ? host : ctx);
+            StatusOverlay ui = overlayFor(uiHost);
             EndpointUrl endpoint = EndpointUrl.parseOrNull(settings.url);
             if (endpoint == null) {
                 ui.flash("Custom endpoint: set a valid ws:// or wss:// gateway URL in settings", 3500);
@@ -183,13 +206,24 @@ public final class CustomEndpointRuntime {
                 ui.flash("Custom endpoint: microphone permission is not granted to Gboard", 3500);
                 return true;
             }
-            startSession(agenticExtension, host, ctx, settings, endpoint, ui);
+            startSession(agenticExtension, uiHost, ctx, settings, endpoint, ui);
             return true;
         } catch (Throwable t) {
             logWarning("interceptTrigger failed", t);
             // Fail closed when the user opted into the custom endpoint (privacy), open otherwise.
             return enabled;
         }
+    }
+
+    private static InputMethodService resolveIme(Context host) {
+        Context cursor = host;
+        while (cursor != null) {
+            if (cursor instanceof InputMethodService) {
+                return (InputMethodService) cursor;
+            }
+            cursor = cursor instanceof ContextWrapper ? ((ContextWrapper) cursor).getBaseContext() : null;
+        }
+        return imeRef.get();
     }
 
     private static void startSession(Object ext, Context host, Context ctx,

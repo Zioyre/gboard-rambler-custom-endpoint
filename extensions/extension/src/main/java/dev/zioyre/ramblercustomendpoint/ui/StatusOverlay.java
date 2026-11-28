@@ -2,6 +2,7 @@ package dev.zioyre.ramblercustomendpoint.ui;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -46,13 +47,15 @@ public final class StatusOverlay {
         main.removeCallbacks(autoHide);
         PillView v = ensureView();
         if (v == null) {
-            if (mode == Mode.MESSAGE && !TextUtils.isEmpty(label)) {
+            if ((mode == Mode.MESSAGE || mode == Mode.LISTENING || mode == Mode.PROCESSING)
+                    && !TextUtils.isEmpty(label)) {
                 toast(label);
             }
             return;
         }
         v.setMode(mode, label);
         v.setVisibility(View.VISIBLE);
+        v.bringToFront();
     }
 
     public void setLevel(int level) {
@@ -108,18 +111,28 @@ public final class StatusOverlay {
         if (view != null && view.isAttachedToWindow()) {
             return view;
         }
-        ViewGroup decor = findDecor(context);
-        if (decor == null) {
+        ViewGroup host = findHostContainer(context);
+        if (host == null) {
             return null;
         }
-        PillView v = new PillView(decor.getContext());
-        int h = dp(decor.getContext(), 44);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, h, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        int margin = dp(decor.getContext(), 8);
-        lp.setMargins(margin, margin, margin, 0);
+        PillView v = new PillView(host.getContext());
+        int h = dp(host.getContext(), 44);
+        int margin = dp(host.getContext(), 8);
+        ViewGroup.LayoutParams lp;
+        if (host instanceof FrameLayout) {
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, h,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            flp.setMargins(margin, margin, margin, 0);
+            lp = flp;
+        } else {
+            ViewGroup.MarginLayoutParams mlp = new ViewGroup.MarginLayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, h);
+            mlp.setMargins(margin, margin, margin, 0);
+            lp = mlp;
+        }
         try {
-            decor.addView(v, lp);
+            host.addView(v, lp);
         } catch (Throwable t) {
             return null;
         }
@@ -127,18 +140,39 @@ public final class StatusOverlay {
         return v;
     }
 
-    private static ViewGroup findDecor(Context context) {
-        if (!(context instanceof InputMethodService)) {
+    private static ViewGroup findHostContainer(Context context) {
+        InputMethodService ime = unwrapIme(context);
+        if (ime == null) {
             return null;
         }
         try {
-            Dialog dialog = ((InputMethodService) context).getWindow();
+            Dialog dialog = ime.getWindow();
             Window window = dialog == null ? null : dialog.getWindow();
             View decor = window == null ? null : window.getDecorView();
+            if (decor == null) {
+                return null;
+            }
+            // Prefer android.R.id.inputArea (the FrameLayout wrapping the keyboard itself) so the
+            // pill floats along the top edge of Gboard instead of behind the phone's status bar.
+            View inputArea = decor.findViewById(android.R.id.inputArea);
+            if (inputArea instanceof FrameLayout) {
+                return (ViewGroup) inputArea;
+            }
             return decor instanceof FrameLayout ? (ViewGroup) decor : null;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static InputMethodService unwrapIme(Context context) {
+        Context cursor = context;
+        while (cursor != null) {
+            if (cursor instanceof InputMethodService) {
+                return (InputMethodService) cursor;
+            }
+            cursor = cursor instanceof ContextWrapper ? ((ContextWrapper) cursor).getBaseContext() : null;
+        }
+        return null;
     }
 
     static int dp(Context c, float v) {

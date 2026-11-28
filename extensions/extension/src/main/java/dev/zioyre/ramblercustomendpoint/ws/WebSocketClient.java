@@ -246,7 +246,7 @@ public final class WebSocketClient {
             o.write(encodeFrame(true, opcode, payload, offset, len, mask));
             o.flush();
             return true;
-        } catch (IOException e) {
+        } catch (Throwable e) {
             SocketConnector.closeQuietly(socket);
             if (failOnError) {
                 finish(CLOSE_ABNORMAL, null, e);

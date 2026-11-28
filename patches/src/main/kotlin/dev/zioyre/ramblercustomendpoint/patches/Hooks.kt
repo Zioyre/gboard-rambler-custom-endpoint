@@ -8,6 +8,7 @@ import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.AccessFlags
+import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
@@ -96,10 +97,25 @@ internal object Hooks {
         )
     }
 
-    /** True if [method] already starts with one of our static calls (idempotency guard). */
+    /** `LatinIME.<init>()V`: capture live `InputMethodService` right before `return-void`. */
+    fun installImeCreatedHook(ctor: MutableMethod) {
+        val insns = ctor.implementation?.instructions
+            ?: throw PatchException("LatinIME.<init> has no body")
+        val retIndices = insns.indices.filter { insns[it].opcode == Opcode.RETURN_VOID }
+        if (retIndices.isEmpty()) {
+            throw PatchException("LatinIME.<init> has no return-void")
+        }
+        val call =
+            "invoke-static/range {p0 .. p0}, $RUNTIME_TYPE->onImeCreated(Landroid/inputmethodservice/InputMethodService;)V"
+        for (idx in retIndices.asReversed()) {
+            ctor.addInstructions(idx, call)
+        }
+    }
+
+    /** True if [method] already contains one of our extension calls (idempotency guard). */
     fun isHooked(method: MutableMethod): Boolean {
         val insns = method.implementation?.instructions ?: return false
-        return insns.take(8).any { insn ->
+        return insns.any { insn ->
             val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference
             ref != null && ref.definingClass.startsWith(EXTENSION_DESCRIPTOR_PREFIX)
         }
