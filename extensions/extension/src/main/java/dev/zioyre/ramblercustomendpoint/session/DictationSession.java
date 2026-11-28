@@ -2,6 +2,7 @@ package dev.zioyre.ramblercustomendpoint.session;
 
 import dev.zioyre.ramblercustomendpoint.EndpointUrl;
 import dev.zioyre.ramblercustomendpoint.audio.AudioStreamer;
+import dev.zioyre.ramblercustomendpoint.audio.GboardSpeechLevelMeter;
 import dev.zioyre.ramblercustomendpoint.audio.PcmSource;
 import dev.zioyre.ramblercustomendpoint.audio.SilenceDetector;
 import dev.zioyre.ramblercustomendpoint.protocol.ServerEvent;
@@ -67,6 +68,7 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
     private final Object lock = new Object();
     private final ArrayDeque<byte[]> pending = new ArrayDeque<>();
     private final SilenceDetector silence;
+    private final GboardSpeechLevelMeter uiLevelMeter = new GboardSpeechLevelMeter();
     private final ScheduledExecutorService timer;
 
     private State state = State.CONNECTING;
@@ -270,7 +272,7 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
                 autoStop = true;
             }
         }
-        final int lvl = level;
+        final int lvl = uiLevelMeter.updateFrame(frame, 0, frame.length);
         callbackExecutor.execute(() -> {
             if (!isTerminal()) {
                 callbacks.onLevel(this, lvl);
