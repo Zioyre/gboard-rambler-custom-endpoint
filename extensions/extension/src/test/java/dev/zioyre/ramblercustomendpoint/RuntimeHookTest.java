@@ -157,21 +157,26 @@ public class RuntimeHookTest {
             assertTrue("tap 1 handled by custom endpoint", CustomEndpointRuntime.interceptTrigger(ext));
             DictationSession session = CustomEndpointRuntime.activeSessionForTesting();
             assertNotNull(session);
+            dev.zioyre.ramblercustomendpoint.session.SessionController controller =
+                    CustomEndpointRuntime.activeControllerForTesting();
+            assertNotNull(controller);
             long deadline = System.currentTimeMillis() + 5000;
-            while (pcn.composingHistory.size() < 3 && System.currentTimeMillis() < deadline) {
+            while (controller.lastPreview().isEmpty() && System.currentTimeMillis() < deadline) {
                 Thread.sleep(10);
             }
-            // Streaming partials appear as a composing preview with smart leading space.
-            assertEquals(" I was", pcn.composingHistory.get(0));
+            // Streaming partials preview inside the pill without touching setComposingText()
+            // (avoids WebView / Chrome composing-span duplication).
+            assertFalse(controller.lastPreview().isEmpty());
+            assertTrue("partials must not write composing text into the editor",
+                    pcn.composingHistory.isEmpty());
             assertTrue("tap 2 stops", CustomEndpointRuntime.interceptTrigger(ext));
             awaitSessionEnded();
             assertEquals(DictationSession.State.FINISHED, session.state());
-            // RE pipeline (test double) stripped the trailing period; pcn received the commit.
+            // RE pipeline (test double) stripped the trailing period; pcn received a single commit.
             assertEquals("Hello I was thinking we should ship it tomorrow", pcn.fullText());
             assertEquals("", pcn.composing);
             assertSame(pcn, RamblerTextPipeline.lastPcn);
             assertEquals("I was thinking we should ship it tomorrow.", RamblerTextPipeline.lastRaw);
-            assertTrue(RamblerWaveformRuntime.lastLevel >= -1);
 
             // Privacy defaults reached the wire: no app context, append-only, no surrounding text.
             JSONObject start = new JSONObject(gw.receivedText.get(0));

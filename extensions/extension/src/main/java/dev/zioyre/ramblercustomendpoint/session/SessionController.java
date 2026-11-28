@@ -20,7 +20,7 @@ public final class SessionController implements DictationSession.Callbacks {
     private final CharSequence beforeSnapshot;
     private final CharSequence afterSnapshot;
     private final Listener listener;
-    private boolean composing;
+    private String lastPreview = "";
     private String committedText;
 
     public SessionController(CustomEndpointSettings.Snapshot settings, EditorBridge editor,
@@ -32,6 +32,11 @@ public final class SessionController implements DictationSession.Callbacks {
         this.beforeSnapshot = beforeSnapshot;
         this.afterSnapshot = afterSnapshot;
         this.listener = listener;
+    }
+
+    /** Latest streaming partial shown in the overlay pill (for tests / diagnostics). */
+    public String lastPreview() {
+        return lastPreview;
     }
 
     /** Last text committed to the editor (for tests / diagnostics). */
@@ -62,9 +67,6 @@ public final class SessionController implements DictationSession.Callbacks {
                     break;
             }
         }
-        if (state == DictationSession.State.CANCELLED) {
-            clearComposing();
-        }
         if (state == DictationSession.State.FINISHED
                 || state == DictationSession.State.CANCELLED
                 || state == DictationSession.State.FAILED) {
@@ -83,17 +85,17 @@ public final class SessionController implements DictationSession.Callbacks {
 
     @Override
     public void onPartial(DictationSession session, String stage, String text) {
-        if (overlay != null && settings.statusOverlay) {
-            overlay.setPreview(text);
-        }
-        if (!settings.streamingPartials || editor == null) {
+        // Show live streaming partials in the overlay pill ONLY — never call setComposingText()
+        // into the focused editor. Android WebViews, Chrome, and React inputs frequently break
+        // composing spans on spaces/punctuation, turning partial[stt] + partial[llm] + final into
+        // duplicated text pasted back-to-back. Just like stock Rambler, commit once on onFinal().
+        if (!settings.streamingPartials) {
             return;
         }
-        // Only STT partials map onto what the user said; LLM/Voxtral partials of the cleaned text
-        // are equally fine to preview since the final commit replaces the composing region.
-        String spaced = AppendSpacing.adjust(beforeSnapshot, afterSnapshot, text);
-        if (editor.setComposingText(spaced)) {
-            composing = true;
+        String preview = text == null ? "" : text;
+        lastPreview = preview;
+        if (overlay != null && settings.statusOverlay) {
+            overlay.setPreview(preview);
         }
     }
 
@@ -109,7 +111,6 @@ public final class SessionController implements DictationSession.Callbacks {
             }
         }
         if (out.trim().isEmpty()) {
-            clearComposing();
             if (overlay != null && settings.statusOverlay) {
                 overlay.flash("No speech detected", 1500);
             }
@@ -118,27 +119,15 @@ public final class SessionController implements DictationSession.Callbacks {
         }
         String spaced = AppendSpacing.adjust(beforeSnapshot, afterSnapshot, out);
         if (editor != null) {
-            // commitText replaces the composing preview (if any) atomically.
             editor.commitText(spaced);
-            composing = false;
         }
         committedText = spaced;
     }
 
     @Override
     public void onError(DictationSession session, String code, String message, boolean retryable) {
-        clearComposing();
         if (overlay != null) {
             overlay.flash("Custom endpoint: " + message, 3500);
         }
-    }
-
-    private void clearComposing() {
-        if (!composing || editor == null) {
-            return;
-        }
-        editor.setComposingText("");
-        editor.finishComposingText();
-        composing = false;
     }
 }

@@ -53,6 +53,7 @@ public final class StatusOverlay {
             }
             return;
         }
+        repositionToKeyboardTop(v);
         v.setMode(mode, label);
         v.setVisibility(View.VISIBLE);
         v.bringToFront();
@@ -111,36 +112,102 @@ public final class StatusOverlay {
         if (view != null && view.isAttachedToWindow()) {
             return view;
         }
-        ViewGroup host = findHostContainer(context);
-        if (host == null) {
+        ViewGroup decor = findDecor(context);
+        if (decor == null) {
             return null;
         }
-        PillView v = new PillView(host.getContext());
-        int h = dp(host.getContext(), 44);
-        int margin = dp(host.getContext(), 8);
-        ViewGroup.LayoutParams lp;
-        if (host instanceof FrameLayout) {
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, h,
-                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            flp.setMargins(margin, margin, margin, 0);
-            lp = flp;
-        } else {
-            ViewGroup.MarginLayoutParams mlp = new ViewGroup.MarginLayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, h);
-            mlp.setMargins(margin, margin, margin, 0);
-            lp = mlp;
-        }
+        PillView v = new PillView(decor.getContext());
+        int h = dp(decor.getContext(), 44);
+        int margin = dp(decor.getContext(), 8);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, h,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.setMargins(margin, 0, margin, dp(decor.getContext(), 280));
         try {
-            host.addView(v, lp);
+            decor.addView(v, lp);
         } catch (Throwable t) {
             return null;
         }
         view = v;
+        repositionToKeyboardTop(v);
         return v;
     }
 
-    private static ViewGroup findHostContainer(Context context) {
+    /**
+     * Positions the pill directly over Gboard's top header/suggestion strip (matching where
+     * native Rambler's light bar sits) by measuring the topmost visible SoftKeyboardView inside
+     * the IME decor window. Never anchors at y=0 behind the status bar.
+     */
+    private void repositionToKeyboardTop(PillView v) {
+        if (!(v.getParent() instanceof ViewGroup)
+                || !(v.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
+            return;
+        }
+        ViewGroup decor = (ViewGroup) v.getParent();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        int margin = dp(decor.getContext(), 8);
+        int kbTop = findKeyboardTopInDecor(decor);
+        if (kbTop > 0) {
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.setMargins(margin, kbTop + dp(decor.getContext(), 2), margin, 0);
+        } else {
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.setMargins(margin, 0, margin, dp(decor.getContext(), 280));
+        }
+        v.setLayoutParams(lp);
+    }
+
+    private static int findKeyboardTopInDecor(ViewGroup decor) {
+        int decorHeight = decor.getHeight();
+        int[] decorLoc = new int[2];
+        decor.getLocationInWindow(decorLoc);
+
+        int[] best = {Integer.MAX_VALUE};
+        findSoftKeyboardTop(decor, decorLoc[1], decorHeight, best);
+        if (best[0] != Integer.MAX_VALUE) {
+            return best[0];
+        }
+        // Fallback: android.R.id.inputArea if it's shorter than the full window.
+        View inputArea = decor.findViewById(android.R.id.inputArea);
+        if (inputArea != null && inputArea.getVisibility() == View.VISIBLE
+                && inputArea.getHeight() > 0
+                && (decorHeight <= 0 || inputArea.getHeight() < decorHeight - 40)) {
+            int[] loc = new int[2];
+            inputArea.getLocationInWindow(loc);
+            int relY = loc[1] - decorLoc[1];
+            if (relY > 0) {
+                return relY;
+            }
+        }
+        return -1;
+    }
+
+    private static void findSoftKeyboardTop(
+            View node, int decorY, int decorHeight, int[] bestTop) {
+        if (node == null || node.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        int h = node.getHeight();
+        String cls = node.getClass().getSimpleName();
+        if (h > 0 && ("SoftKeyboardView".equals(cls) || cls.endsWith("KeyboardView"))) {
+            int[] loc = new int[2];
+            node.getLocationInWindow(loc);
+            int relY = loc[1] - decorY;
+            if (relY > 0 && (decorHeight <= 0 || relY < decorHeight)) {
+                if (relY < bestTop[0]) {
+                    bestTop[0] = relY;
+                }
+            }
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                findSoftKeyboardTop(vg.getChildAt(i), decorY, decorHeight, bestTop);
+            }
+        }
+    }
+
+    private static ViewGroup findDecor(Context context) {
         InputMethodService ime = unwrapIme(context);
         if (ime == null) {
             return null;
@@ -149,15 +216,6 @@ public final class StatusOverlay {
             Dialog dialog = ime.getWindow();
             Window window = dialog == null ? null : dialog.getWindow();
             View decor = window == null ? null : window.getDecorView();
-            if (decor == null) {
-                return null;
-            }
-            // Prefer android.R.id.inputArea (the FrameLayout wrapping the keyboard itself) so the
-            // pill floats along the top edge of Gboard instead of behind the phone's status bar.
-            View inputArea = decor.findViewById(android.R.id.inputArea);
-            if (inputArea instanceof FrameLayout) {
-                return (ViewGroup) inputArea;
-            }
             return decor instanceof FrameLayout ? (ViewGroup) decor : null;
         } catch (Throwable ignored) {
             return null;
@@ -276,10 +334,7 @@ public final class StatusOverlay {
 
             long now = SystemClock.uptimeMillis();
             if (mode == Mode.LISTENING) {
-                waveHost.setBounds((int) waveLeft, (int) (h * 0.15f), (int) waveRight, (int) (h * 0.85f));
-                if (!RamblerEnhancementsBridge.maybeDraw(waveHost, canvas)) {
-                    drawBars(canvas, waveLeft, waveRight, h);
-                }
+                drawBars(canvas, waveLeft, waveRight, h);
                 postInvalidateOnAnimation();
             } else if (mode == Mode.PROCESSING || mode == Mode.CONNECTING) {
                 drawPulse(canvas, waveLeft, waveRight, h, now);
