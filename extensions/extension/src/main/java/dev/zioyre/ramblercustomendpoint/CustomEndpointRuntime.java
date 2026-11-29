@@ -83,6 +83,7 @@ public final class CustomEndpointRuntime {
     private static StatusOverlay overlay;
     private static Context overlayHost;
     private static volatile NativeFeedback.Toaster toasterOverride;
+    private static volatile NativeFeedback.ErrorBanner bannerOverride;
     private static volatile boolean nativeUiDisabledForTesting;
 
     private CustomEndpointRuntime() {
@@ -95,6 +96,11 @@ public final class CustomEndpointRuntime {
     /** Test seam: capture native-UI Toast messages. */
     public static void setToasterForTesting(NativeFeedback.Toaster toaster) {
         toasterOverride = toaster;
+    }
+
+    /** Test seam: capture in-keyboard error / notice banners. */
+    public static void setBannerForTesting(NativeFeedback.ErrorBanner banner) {
+        bannerOverride = banner;
     }
 
     /** Test seam: behave as if this Gboard build had no native Rambler UI bindings. */
@@ -115,6 +121,7 @@ public final class CustomEndpointRuntime {
         extensionRef = new WeakReference<>(null);
         imeRef = new WeakReference<>(null);
         toasterOverride = null;
+        bannerOverride = null;
         nativeUiDisabledForTesting = false;
         NativeRamblerUi.resetForTesting();
     }
@@ -232,6 +239,10 @@ public final class CustomEndpointRuntime {
             InputMethodService ime = resolveIme(host);
             Context uiHost = ime != null ? ime : (host != null ? host : appContext);
             Context ctx = host != null ? host : (ime != null ? ime : appContext);
+            if (ctx != null && appContext == null) {
+                Context app = ctx.getApplicationContext();
+                appContext = app != null ? app : ctx;
+            }
             CustomEndpointSettings.Snapshot settings = CustomEndpointSettings.read(ctx);
             enabled = settings.enabled;
             if (!enabled) {
@@ -251,11 +262,15 @@ public final class CustomEndpointRuntime {
             DictationFeedback ui = feedbackFor(nativeUi, uiHost, ctx, settings);
             EndpointUrl endpoint = EndpointUrl.parseOrNull(settings.url);
             if (endpoint == null) {
-                ui.error("Custom endpoint: set a valid ws:// or wss:// gateway URL in settings");
+                String msg = "Set a valid ws:// or wss:// gateway URL in Custom Endpoint settings";
+                CustomEndpointSettings.recordLastError(ctx, msg);
+                ui.error(msg);
                 return true; // Enabled ⇒ never fall back to Google silently.
             }
             if (ctx == null || !env.hasRecordAudioPermission(ctx)) {
-                ui.error("Custom endpoint: microphone permission is not granted to Gboard");
+                String msg = "Microphone permission is not granted to Gboard";
+                CustomEndpointSettings.recordLastError(ctx, msg);
+                ui.error(msg);
                 return true;
             }
             startSession(agenticExtension, uiHost, ctx, settings, endpoint, ui);
@@ -402,9 +417,22 @@ public final class CustomEndpointRuntime {
         return !samePkg || a.fieldId != b.fieldId;
     }
 
+    /** Records the most recent dictation failure for Settings diagnostics. */
+    public static void recordLastError(String message) {
+        CustomEndpointSettings.recordLastError(appContext, message);
+    }
+
+    /** Clears the stored last error once a dictation succeeds. */
+    public static void clearLastError() {
+        CustomEndpointSettings.clearLastError(appContext);
+    }
+
     /**
      * Gboard's native Rambler UI when it binds on this build, otherwise the status pill. The pill
-     * is created lazily, only if the native UI fails, so both are never shown at once.
+     * is created lazily, only if the native UI fails, so both are never shown at once. Errors and
+     * notices are rendered inside Gboard's IME window via an {@link NativeFeedback.ErrorBanner}
+     * (after returning the native header to {@code IDLING}) because Android frequently suppresses
+     * {@link Toast}s posted from an {@link InputMethodService}.
      */
     private static DictationFeedback feedbackFor(NativeRamblerUi nativeUi, final Context uiHost,
             Context ctx, final CustomEndpointSettings.Snapshot settings) {
@@ -413,7 +441,37 @@ public final class CustomEndpointRuntime {
         }
         return new NativeFeedback(nativeUi,
                 () -> new OverlayFeedback(overlayFor(uiHost), settings.statusOverlay),
-                toaster(ctx != null ? ctx : uiHost));
+                toaster(ctx != null ? ctx : uiHost),
+                errorBanner(uiHost));
+    }
+
+    private static NativeFeedback.ErrorBanner errorBanner(final Context uiHost) {
+        NativeFeedback.ErrorBanner override = bannerOverride;
+        if (override != null) {
+            return override;
+        }
+        return new NativeFeedback.ErrorBanner() {
+            @Override
+            public boolean showError(String text) {
+                return overlayFor(uiHost).flashError(text, 5000);
+            }
+
+            @Override
+            public boolean showNotice(String text) {
+                return overlayFor(uiHost).flashNotice(text, 2500);
+            }
+
+            @Override
+            public void hide() {
+                StatusOverlay current;
+                synchronized (CustomEndpointRuntime.class) {
+                    current = overlay;
+                }
+                if (current != null) {
+                    current.hide();
+                }
+            }
+        };
     }
 
     private static NativeFeedback.Toaster toaster(Context ctx) {

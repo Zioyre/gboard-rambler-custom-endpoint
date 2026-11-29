@@ -63,6 +63,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
     private Switch overlaySwitch;
     private TextView urlError;
     private TextView testResult;
+    private TextView lastErrorView;
     private Button testButton;
 
     @Override
@@ -71,6 +72,13 @@ public final class CustomEndpointSettingsActivity extends Activity {
         setTitle("Rambler Custom Endpoint");
         setContentView(buildContent());
         bind(CustomEndpointSettings.read(this));
+        refreshLastError();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshLastError();
     }
 
     @Override
@@ -129,6 +137,10 @@ public final class CustomEndpointSettingsActivity extends Activity {
         testResult = note("");
         testResult.setTypeface(Typeface.MONOSPACE);
         root.addView(testResult);
+        lastErrorView = note("");
+        lastErrorView.setTextColor(0xFFD93025);
+        lastErrorView.setVisibility(View.GONE);
+        root.addView(lastErrorView);
 
         root.addView(header("Recognition"));
         root.addView(label("Pipeline mode"));
@@ -251,6 +263,19 @@ public final class CustomEndpointSettingsActivity extends Activity {
         }
         urlError.setTextColor(0xFFD93025);
         urlError.setText(msg);
+    }
+
+    private void refreshLastError() {
+        if (lastErrorView == null) {
+            return;
+        }
+        String last = CustomEndpointSettings.readLastError(this);
+        if (last.isEmpty()) {
+            lastErrorView.setVisibility(View.GONE);
+        } else {
+            lastErrorView.setText("Last dictation error: " + last);
+            lastErrorView.setVisibility(View.VISIBLE);
+        }
     }
 
     private void testConnection() {

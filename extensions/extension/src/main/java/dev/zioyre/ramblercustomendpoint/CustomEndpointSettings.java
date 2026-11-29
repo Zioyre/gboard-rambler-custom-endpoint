@@ -26,6 +26,7 @@ public final class CustomEndpointSettings {
     public static final String KEY_FORWARD_DICTIONARY = "pref_rce_forward_dictionary";
     public static final String KEY_RE_TEXT_PIPELINE = "pref_rce_re_text_pipeline";
     public static final String KEY_STATUS_OVERLAY = "pref_rce_status_overlay";
+    public static final String KEY_LAST_ERROR = "pref_rce_last_error";
 
     public static final String MODE_AUTO = "auto";
     public static final String MODE_STT_LLM = "stt_llm";
@@ -184,6 +185,44 @@ public final class CustomEndpointSettings {
             }
         }
         return ms <= 0 ? 0 : DEFAULT_SILENCE_TIMEOUT_MS;
+    }
+
+    public static void recordLastError(Context context, String message) {
+        if (context == null || message == null || message.trim().isEmpty()) {
+            return;
+        }
+        try {
+            String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            prefs(context).edit()
+                    .putString(KEY_LAST_ERROR, time + " — " + message.trim())
+                    .apply();
+        } catch (Throwable ignored) {
+            // Direct-boot / locked storage.
+        }
+    }
+
+    public static String readLastError(Context context) {
+        if (context == null) {
+            return "";
+        }
+        try {
+            String v = prefs(context).getString(KEY_LAST_ERROR, "");
+            return v == null ? "" : v;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static void clearLastError(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            prefs(context).edit().remove(KEY_LAST_ERROR).apply();
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
     }
 
     private static int parseIntSafe(String raw, int fallback) {

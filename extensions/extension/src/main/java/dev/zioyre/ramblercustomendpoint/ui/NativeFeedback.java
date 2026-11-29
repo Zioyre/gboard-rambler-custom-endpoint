@@ -20,16 +20,35 @@ public final class NativeFeedback implements DictationFeedback {
         void show(String text);
     }
 
+    /**
+     * In-keyboard banner for errors and notices so they remain visible even when Android
+     * suppresses {@link android.widget.Toast}s from an {@code InputMethodService}.
+     */
+    public interface ErrorBanner {
+        boolean showError(String text);
+
+        boolean showNotice(String text);
+
+        void hide();
+    }
+
     private final NativeRamblerUi ui;
     private final FallbackFactory fallbackFactory;
     private final Toaster toaster;
+    private final ErrorBanner banner;
     private DictationFeedback fallback;
     private boolean driven;
 
     public NativeFeedback(NativeRamblerUi ui, FallbackFactory fallbackFactory, Toaster toaster) {
+        this(ui, fallbackFactory, toaster, null);
+    }
+
+    public NativeFeedback(NativeRamblerUi ui, FallbackFactory fallbackFactory, Toaster toaster,
+            ErrorBanner banner) {
         this.ui = ui;
         this.fallbackFactory = fallbackFactory;
         this.toaster = toaster;
+        this.banner = banner;
     }
 
     /** The pill feedback once the native UI failed, else {@code null} (for tests). */
@@ -39,6 +58,7 @@ public final class NativeFeedback implements DictationFeedback {
 
     @Override
     public void connecting() {
+        hideBanner();
         if (fallback == null) {
             NativeRamblerUi.claim(this);
         }
@@ -105,7 +125,9 @@ public final class NativeFeedback implements DictationFeedback {
             return;
         }
         dismiss();
-        toast(text);
+        if (!showNoticeBanner(text)) {
+            toast(text);
+        }
     }
 
     @Override
@@ -115,7 +137,9 @@ public final class NativeFeedback implements DictationFeedback {
             return;
         }
         dismiss();
-        toast(text);
+        if (!showErrorBanner(text)) {
+            toast(text);
+        }
     }
 
     @Override
@@ -168,6 +192,39 @@ public final class NativeFeedback implements DictationFeedback {
             // fall through to a no-op surface
         }
         fallback = f != null ? f : new OverlayFeedback(null, false);
+    }
+
+    private boolean showErrorBanner(String text) {
+        if (banner == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            return banner.showError(text);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean showNoticeBanner(String text) {
+        if (banner == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            return banner.showNotice(text);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void hideBanner() {
+        if (banner == null) {
+            return;
+        }
+        try {
+            banner.hide();
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
     }
 
     private void toast(String text) {

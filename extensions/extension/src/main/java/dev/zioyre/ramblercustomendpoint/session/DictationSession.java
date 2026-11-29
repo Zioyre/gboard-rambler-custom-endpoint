@@ -11,12 +11,19 @@ import dev.zioyre.ramblercustomendpoint.ws.WebSocketClient;
 
 import org.json.JSONObject;
 
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.SSLException;
 
 /**
  * One Protocol v1 dictation: connect → {@code start} → {@code ready} → binary PCM →
@@ -157,11 +164,11 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
         } catch (WebSocketClient.HandshakeException e) {
             boolean auth = e.httpStatus == 401 || e.httpStatus == 403;
             fail(auth ? "unauthorized" : "handshake_failed",
-                    auth ? "Gateway rejected the token (HTTP " + e.httpStatus + ")" : e.getMessage(),
+                    describeHandshakeError(e),
                     !auth);
             return;
         } catch (Throwable t) {
-            fail("connect_failed", "Cannot reach gateway: " + messageOf(t), true);
+            fail("connect_failed", describeConnectionError(config.endpoint, t), true);
             return;
         }
         String startJson;
@@ -525,7 +532,65 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
         }
     }
 
+    private static String describeHandshakeError(WebSocketClient.HandshakeException e) {
+        if (e.httpStatus == 401 || e.httpStatus == 403) {
+            return "Gateway rejected auth token (HTTP " + e.httpStatus + ")";
+        }
+        if (e.httpStatus == 404) {
+            return "Gateway endpoint not found (HTTP 404) — check URL";
+        }
+        if (e.httpStatus >= 500) {
+            return "Gateway server error (HTTP " + e.httpStatus + ")";
+        }
+        return messageOf(e);
+    }
+
+    /** Formats socket/TLS exceptions into short, actionable messages for the keyboard banner. */
+    public static String describeConnectionError(EndpointUrl endpoint, Throwable t) {
+        String hostPort = endpoint == null ? "gateway" : endpoint.hostHeader();
+        String host = endpoint == null ? "gateway" : endpoint.host;
+        String msg = messageOf(t);
+        String lower = msg.toLowerCase(Locale.ROOT);
+        if (hasCause(t, ConnectException.class)
+                || lower.contains("econnrefused")
+                || lower.contains("connection refused")) {
+            return "Gateway offline (connection refused on " + hostPort + ")";
+        }
+        if (hasCause(t, SocketTimeoutException.class)
+                || lower.contains("timed out")
+                || lower.contains("timeout")) {
+            return "Gateway timed out (" + hostPort + ") — check Tailscale/network";
+        }
+        if (hasCause(t, UnknownHostException.class)
+                || lower.contains("unable to resolve host")
+                || lower.contains("eai_nodata")) {
+            return "Cannot resolve host " + host + " — check DNS/network";
+        }
+        if (hasCause(t, NoRouteToHostException.class)
+                || lower.contains("enetunreach")
+                || lower.contains("ehostunreach")
+                || lower.contains("network is unreachable")
+                || lower.contains("no route to host")) {
+            return "Network unreachable (" + host + ") — check Wi-Fi/Tailscale";
+        }
+        if (hasCause(t, SSLException.class)) {
+            return "TLS/SSL error (" + host + "): " + msg;
+        }
+        return "Cannot reach gateway (" + hostPort + "): " + msg;
+    }
+
+    private static boolean hasCause(Throwable t, Class<? extends Throwable> type) {
+        int depth = 0;
+        for (Throwable cur = t; cur != null && depth < 8; cur = cur.getCause(), depth++) {
+            if (type.isInstance(cur)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String messageOf(Throwable t) {
-        return t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+        return t == null ? "unknown error"
+                : (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
     }
 }

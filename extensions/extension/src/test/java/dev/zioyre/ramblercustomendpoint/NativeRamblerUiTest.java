@@ -325,8 +325,82 @@ public class NativeRamblerUiTest {
                     ext.c.history.contains(RamblerState.ERROR));
             assertEquals(1, toasts.size());
             assertTrue(toasts.get(0), toasts.get(0).contains("STT backend crashed"));
+            assertTrue("last error recorded in settings",
+                    CustomEndpointSettings.readLastError(app).contains("STT backend crashed"));
             assertEquals("", pcn.fullText());
         }
+    }
+
+    @Test
+    public void inKeyboardErrorBannerShowsOnFailureHidesOnRetryAndClearsLastErrorOnSuccess()
+            throws Exception {
+        List<String> bannerErrors = new CopyOnWriteArrayList<>();
+        AtomicInteger hides = new AtomicInteger();
+        CustomEndpointRuntime.setBannerForTesting(new NativeFeedback.ErrorBanner() {
+            @Override
+            public boolean showError(String text) {
+                bannerErrors.add(text);
+                return true;
+            }
+
+            @Override
+            public boolean showNotice(String text) {
+                return true;
+            }
+
+            @Override
+            public void hide() {
+                hides.incrementAndGet();
+            }
+        });
+        // 1) Server error -> native header returns to IDLING, red banner shows, no duplicate toast.
+        MockGateway.Behavior failBehavior = new MockGateway.Behavior();
+        failBehavior.errorAfterFrames = 2;
+        try (MockGateway gw = new MockGateway(failBehavior)) {
+            enable(gw.wsUrl());
+            FakeGboard.NativeAgentic ext = new FakeGboard.NativeAgentic(app, new FakeGboard.Pcn("", ""));
+            assertTrue(ext.C());
+            await("failed session end", () -> CustomEndpointRuntime.activeSessionForTesting() == null);
+            assertEquals(RamblerState.IDLING, ext.c.state);
+            assertEquals(1, bannerErrors.size());
+            assertTrue(bannerErrors.get(0).contains("STT backend crashed"));
+            assertTrue("no duplicate toast when in-keyboard banner succeeded", toasts.isEmpty());
+            assertTrue(CustomEndpointSettings.readLastError(app).contains("STT backend crashed"));
+        }
+
+        // 2) Next tap hides the old banner immediately, and a successful commit clears lastError.
+        int hidesBefore = hides.get();
+        try (MockGateway gw = new MockGateway(new MockGateway.Behavior())) {
+            enable(gw.wsUrl());
+            FakeGboard.Pcn pcn = new FakeGboard.Pcn("", "");
+            FakeGboard.NativeAgentic ext = new FakeGboard.NativeAgentic(app, pcn);
+            assertTrue(ext.C());
+            assertTrue("new session hides any lingering error banner", hides.get() > hidesBefore);
+            await("LISTENING", () -> ext.c.state == RamblerState.LISTENING);
+            assertTrue(ext.C());
+            await("success session end", () -> CustomEndpointRuntime.activeSessionForTesting() == null);
+            assertEquals("", CustomEndpointSettings.readLastError(app));
+        }
+    }
+
+    @Test
+    public void connectionErrorDescriptionsAreHumanReadable() {
+        EndpointUrl ep = EndpointUrl.parse("ws://100.72.218.40:8765/v1/rambler/stream");
+        String refused = DictationSession.describeConnectionError(ep,
+                new java.net.ConnectException("failed to connect to /100.72.218.40 (port 8765): ECONNREFUSED"));
+        assertTrue(refused, refused.contains("Gateway offline") && refused.contains("100.72.218.40:8765"));
+
+        String timeout = DictationSession.describeConnectionError(ep,
+                new java.net.SocketTimeoutException("connect timed out"));
+        assertTrue(timeout, timeout.contains("timed out") && timeout.contains("Tailscale"));
+
+        String dns = DictationSession.describeConnectionError(ep,
+                new java.net.UnknownHostException("gw.local"));
+        assertTrue(dns, dns.contains("Cannot resolve host"));
+
+        String route = DictationSession.describeConnectionError(ep,
+                new java.net.NoRouteToHostException("ENETUNREACH"));
+        assertTrue(route, route.contains("Network unreachable"));
     }
 
     @Test

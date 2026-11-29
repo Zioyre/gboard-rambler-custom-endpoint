@@ -72,7 +72,9 @@ public final class OverlayFeedback implements DictationFeedback {
     @Override
     public void error(String text) {
         if (overlay != null) {
-            overlay.flash(text, 3500);
+            if (!overlay.flashError(text, 5000)) {
+                overlay.flash(text, 5000);
+            }
         }
     }
 

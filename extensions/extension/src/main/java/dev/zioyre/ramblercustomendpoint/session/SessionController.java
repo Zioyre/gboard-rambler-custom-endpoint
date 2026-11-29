@@ -1,5 +1,6 @@
 package dev.zioyre.ramblercustomendpoint.session;
 
+import dev.zioyre.ramblercustomendpoint.CustomEndpointRuntime;
 import dev.zioyre.ramblercustomendpoint.CustomEndpointSettings;
 import dev.zioyre.ramblercustomendpoint.bridge.RamblerEnhancementsBridge;
 import dev.zioyre.ramblercustomendpoint.text.AppendSpacing;
@@ -135,12 +136,17 @@ public final class SessionController implements DictationSession.Callbacks {
             editor.commitText(spaced);
         }
         committedText = spaced;
+        CustomEndpointRuntime.clearLastError();
     }
 
     @Override
     public void onError(DictationSession session, String code, String message, boolean retryable) {
+        String text = (message == null || message.trim().isEmpty())
+                ? "Dictation error (" + (code == null ? "unknown" : code) + ")"
+                : message.trim();
+        CustomEndpointRuntime.recordLastError(text);
         if (feedback != null) {
-            feedback.error("Custom endpoint: " + message);
+            feedback.error(text);
         }
     }
 }

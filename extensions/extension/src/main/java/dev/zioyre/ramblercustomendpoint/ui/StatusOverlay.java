@@ -14,6 +14,9 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -27,12 +30,13 @@ import dev.zioyre.ramblercustomendpoint.bridge.RamblerEnhancementsBridge;
 
 /**
  * Small "Listening / Processing" pill drawn on top of the keyboard while a custom-endpoint
- * dictation runs (Google's Rambler UI never starts, so this is the user's feedback channel).
+ * dictation runs, and a high-visibility red error banner when dictation fails (since Android
+ * frequently suppresses {@link Toast}s posted from an {@link InputMethodService}).
  * Hosts Rambler Enhancements' Hex waveform when that pack is installed, otherwise draws its own
  * RMS level bars. Falls back to Toasts when the host is not an {@link InputMethodService}.
  */
 public final class StatusOverlay {
-    public enum Mode { HIDDEN, CONNECTING, LISTENING, PROCESSING, MESSAGE }
+    public enum Mode { HIDDEN, CONNECTING, LISTENING, PROCESSING, MESSAGE, ERROR }
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -44,19 +48,29 @@ public final class StatusOverlay {
     }
 
     public void show(Mode mode, String label) {
+        showInternal(mode, label, true);
+    }
+
+    private boolean showInternal(Mode mode, String label, boolean toastFallback) {
         main.removeCallbacks(autoHide);
         PillView v = ensureView();
         if (v == null) {
-            if ((mode == Mode.MESSAGE || mode == Mode.LISTENING || mode == Mode.PROCESSING)
+            if (toastFallback
+                    && (mode == Mode.ERROR || mode == Mode.MESSAGE
+                            || mode == Mode.LISTENING || mode == Mode.PROCESSING)
                     && !TextUtils.isEmpty(label)) {
                 toast(label);
             }
-            return;
+            return false;
         }
-        repositionToKeyboardTop(v);
+        boolean dismissible = mode == Mode.ERROR || mode == Mode.MESSAGE;
+        v.setClickable(dismissible);
+        v.setOnClickListener(dismissible ? clicked -> hide() : null);
+        repositionToKeyboardTop(v, mode);
         v.setMode(mode, label);
         v.setVisibility(View.VISIBLE);
         v.bringToFront();
+        return true;
     }
 
     public void setLevel(int level) {
@@ -73,13 +87,50 @@ public final class StatusOverlay {
         }
     }
 
-    /** Shows a transient message (errors, "Cancelled") and hides after {@code ms}. */
+    /** Shows a transient neutral notice and hides after {@code ms}. */
     public void flash(String message, long ms) {
-        show(Mode.MESSAGE, message);
-        if (view == null) {
-            return;
+        if (showInternal(Mode.MESSAGE, message, true)) {
+            main.postDelayed(autoHide, ms);
+        }
+    }
+
+    /**
+     * Shows a transient neutral notice inside Gboard's IME window (no Toast fallback).
+     *
+     * @return {@code true} if shown inside the IME window, {@code false} if unavailable.
+     */
+    public boolean flashNotice(String message, long ms) {
+        if (!showInternal(Mode.MESSAGE, message, false)) {
+            return false;
         }
         main.postDelayed(autoHide, ms);
+        return true;
+    }
+
+    /**
+     * Shows a high-visibility red error banner inside Gboard's IME window (tap to dismiss, auto-hides
+     * after {@code ms}). Does not show a Toast itself so callers control fallback behavior.
+     *
+     * @return {@code true} if shown inside the IME window, {@code false} if unavailable.
+     */
+    public boolean flashError(String message, long ms) {
+        if (!showInternal(Mode.ERROR, message, false)) {
+            return false;
+        }
+        main.postDelayed(autoHide, ms);
+        return true;
+    }
+
+    /** Current overlay mode (for tests). */
+    public Mode currentModeForTesting() {
+        PillView v = view;
+        return v == null || v.getVisibility() != View.VISIBLE ? Mode.HIDDEN : v.mode;
+    }
+
+    /** Current overlay label text (for tests). */
+    public String currentLabelForTesting() {
+        PillView v = view;
+        return v == null ? "" : v.label;
     }
 
     public void hide() {
@@ -129,7 +180,7 @@ public final class StatusOverlay {
             return null;
         }
         view = v;
-        repositionToKeyboardTop(v);
+        repositionToKeyboardTop(v, Mode.CONNECTING);
         return v;
     }
 
@@ -138,7 +189,7 @@ public final class StatusOverlay {
      * native Rambler's light bar sits) by measuring the topmost visible SoftKeyboardView inside
      * the IME decor window. Never anchors at y=0 behind the status bar.
      */
-    private void repositionToKeyboardTop(PillView v) {
+    private void repositionToKeyboardTop(PillView v, Mode mode) {
         if (!(v.getParent() instanceof ViewGroup)
                 || !(v.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
             return;
@@ -146,6 +197,7 @@ public final class StatusOverlay {
         ViewGroup decor = (ViewGroup) v.getParent();
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
         int margin = dp(decor.getContext(), 8);
+        lp.height = dp(decor.getContext(), mode == Mode.ERROR ? 56 : (mode == Mode.MESSAGE ? 48 : 44));
         int kbTop = findKeyboardTopInDecor(decor);
         if (kbTop > 0) {
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -262,11 +314,16 @@ public final class StatusOverlay {
     static final class PillView extends View {
         private static final int BARS = 24;
         private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint errorBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint errorBadge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint errorText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgeGlyph = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private final float[] history = new float[BARS];
         private final WaveHostDrawable waveHost = new WaveHostDrawable();
+        private final float density;
         private Mode mode = Mode.HIDDEN;
         private String label = "";
         private String preview = "";
@@ -275,14 +332,25 @@ public final class StatusOverlay {
 
         PillView(Context c) {
             super(c);
+            density = c.getResources().getDisplayMetrics().density;
             boolean dark = (c.getResources().getConfiguration().uiMode
                     & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
             bg.setColor(dark ? 0xE6202124 : 0xF2FFFFFF);
+            errorBg.setColor(0xF5B3261E);
+            errorBadge.setColor(0xFFFFFFFF);
             fg.setColor(0xFF1A73E8);
             text.setColor(dark ? 0xFFE8EAED : 0xFF202124);
             text.setTextSize(TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_SP, 13, c.getResources().getDisplayMetrics()));
-            setElevation(dp(c, 4));
+            errorText.setColor(0xFFFFFFFF);
+            errorText.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 12.5f, c.getResources().getDisplayMetrics()));
+            badgeGlyph.setColor(0xFFB3261E);
+            badgeGlyph.setTextAlign(Paint.Align.CENTER);
+            badgeGlyph.setFakeBoldText(true);
+            badgeGlyph.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 12, c.getResources().getDisplayMetrics()));
+            setElevation(dp(c, 6));
             setClickable(false);
             setFocusable(false);
         }
@@ -318,16 +386,27 @@ public final class StatusOverlay {
             }
             float w = getWidth();
             float h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            if (mode == Mode.ERROR) {
+                drawErrorBanner(canvas, w, h);
+                return;
+            }
             float r = h / 2f;
             rect.set(0, 0, w, h);
             canvas.drawRoundRect(rect, r, r, bg);
 
             float pad = r * 0.6f;
+            if (mode == Mode.MESSAGE) {
+                drawWrappedText(canvas, label, text, pad, w - pad * 2, h, 2);
+                return;
+            }
             float waveLeft = w * 0.58f;
             float waveRight = w - pad;
             String shown = !TextUtils.isEmpty(preview) ? preview : label;
             float textWidth = Math.max(0, waveLeft - pad * 2);
-            CharSequence ellipsized = TextUtils.ellipsize(shown, new android.text.TextPaint(text),
+            CharSequence ellipsized = TextUtils.ellipsize(shown, text,
                     textWidth, TextUtils.TruncateAt.START);
             float baseline = h / 2f - (text.descent() + text.ascent()) / 2f;
             canvas.drawText(ellipsized.toString(), pad, baseline, text);
@@ -340,6 +419,41 @@ public final class StatusOverlay {
                 drawPulse(canvas, waveLeft, waveRight, h, now);
                 postInvalidateOnAnimation();
             }
+        }
+
+        private void drawErrorBanner(Canvas canvas, float w, float h) {
+            float corner = 14f * density;
+            rect.set(0, 0, w, h);
+            canvas.drawRoundRect(rect, corner, corner, errorBg);
+
+            float pad = 12f * density;
+            float badgeRadius = 9f * density;
+            float badgeCx = pad + badgeRadius;
+            float badgeCy = h / 2f;
+            canvas.drawCircle(badgeCx, badgeCy, badgeRadius, errorBadge);
+            float glyphY = badgeCy - (badgeGlyph.descent() + badgeGlyph.ascent()) / 2f;
+            canvas.drawText("!", badgeCx, glyphY, badgeGlyph);
+
+            float textLeft = badgeCx + badgeRadius + 10f * density;
+            float textWidth = Math.max(0, w - textLeft - pad);
+            drawWrappedText(canvas, label, errorText, textLeft, textWidth, h, 2);
+        }
+
+        private static void drawWrappedText(Canvas canvas, String content, TextPaint paint,
+                float left, float maxWidth, float height, int maxLines) {
+            int widthPx = Math.max(1, Math.round(maxWidth));
+            String safe = content == null ? "" : content;
+            StaticLayout layout = StaticLayout.Builder.obtain(safe, 0, safe.length(), paint, widthPx)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setMaxLines(maxLines)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .setIncludePad(false)
+                    .build();
+            float top = Math.max(0f, (height - layout.getHeight()) / 2f);
+            canvas.save();
+            canvas.translate(left, top);
+            layout.draw(canvas);
+            canvas.restore();
         }
 
         private void drawBars(Canvas canvas, float left, float right, float h) {
