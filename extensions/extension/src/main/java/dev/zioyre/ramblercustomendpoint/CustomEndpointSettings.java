@@ -26,6 +26,7 @@ public final class CustomEndpointSettings {
     public static final String KEY_FORWARD_DICTIONARY = "pref_rce_forward_dictionary";
     public static final String KEY_RE_TEXT_PIPELINE = "pref_rce_re_text_pipeline";
     public static final String KEY_STATUS_OVERLAY = "pref_rce_status_overlay";
+    public static final String KEY_FALLBACK_TO_GOOGLE = "pref_rce_fallback_to_google";
     public static final String KEY_LAST_ERROR = "pref_rce_last_error";
 
     public static final String MODE_AUTO = "auto";
@@ -55,6 +56,7 @@ public final class CustomEndpointSettings {
         public final boolean forwardDictionaryWords;
         public final boolean ramblerEnhancementsTextPipeline;
         public final boolean statusOverlay;
+        public final boolean fallbackToGoogle;
 
         public Snapshot(
                 boolean enabled,
@@ -72,6 +74,28 @@ public final class CustomEndpointSettings {
                 boolean forwardDictionaryWords,
                 boolean ramblerEnhancementsTextPipeline,
                 boolean statusOverlay) {
+            this(enabled, url, token, mode, language, streamingPartials, cleanup, silenceTimeoutMs,
+                    customInstruction, reuseRamblerEnhancementsRules, forwardAppContext, appendOnly,
+                    forwardDictionaryWords, ramblerEnhancementsTextPipeline, statusOverlay, false);
+        }
+
+        public Snapshot(
+                boolean enabled,
+                String url,
+                String token,
+                String mode,
+                String language,
+                boolean streamingPartials,
+                boolean cleanup,
+                int silenceTimeoutMs,
+                String customInstruction,
+                boolean reuseRamblerEnhancementsRules,
+                boolean forwardAppContext,
+                boolean appendOnly,
+                boolean forwardDictionaryWords,
+                boolean ramblerEnhancementsTextPipeline,
+                boolean statusOverlay,
+                boolean fallbackToGoogle) {
             this.enabled = enabled;
             this.url = url == null ? "" : url.trim();
             this.token = token == null ? "" : token.trim();
@@ -87,11 +111,12 @@ public final class CustomEndpointSettings {
             this.forwardDictionaryWords = forwardDictionaryWords;
             this.ramblerEnhancementsTextPipeline = ramblerEnhancementsTextPipeline;
             this.statusOverlay = statusOverlay;
+            this.fallbackToGoogle = fallbackToGoogle;
         }
 
         public static Snapshot defaults() {
             return new Snapshot(false, "", "", MODE_AUTO, "auto", true, true,
-                    DEFAULT_SILENCE_TIMEOUT_MS, "", true, false, true, false, true, true);
+                    DEFAULT_SILENCE_TIMEOUT_MS, "", true, false, true, false, true, true, false);
         }
 
         /** Custom endpoint is only used when enabled AND the URL is a valid ws:// / wss:// URL. */
@@ -133,7 +158,8 @@ public final class CustomEndpointSettings {
                 p.getBoolean(KEY_APPEND_ONLY, d.appendOnly),
                 p.getBoolean(KEY_FORWARD_DICTIONARY, d.forwardDictionaryWords),
                 p.getBoolean(KEY_RE_TEXT_PIPELINE, d.ramblerEnhancementsTextPipeline),
-                p.getBoolean(KEY_STATUS_OVERLAY, d.statusOverlay));
+                p.getBoolean(KEY_STATUS_OVERLAY, d.statusOverlay),
+                p.getBoolean(KEY_FALLBACK_TO_GOOGLE, d.fallbackToGoogle));
     }
 
     public static void write(Context context, Snapshot s) {
@@ -153,6 +179,7 @@ public final class CustomEndpointSettings {
                 .putBoolean(KEY_FORWARD_DICTIONARY, s.forwardDictionaryWords)
                 .putBoolean(KEY_RE_TEXT_PIPELINE, s.ramblerEnhancementsTextPipeline)
                 .putBoolean(KEY_STATUS_OVERLAY, s.statusOverlay)
+                .putBoolean(KEY_FALLBACK_TO_GOOGLE, s.fallbackToGoogle)
                 .apply();
     }
 

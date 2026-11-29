@@ -85,6 +85,8 @@ public final class CustomEndpointRuntime {
     private static volatile NativeFeedback.Toaster toasterOverride;
     private static volatile NativeFeedback.ErrorBanner bannerOverride;
     private static volatile boolean nativeUiDisabledForTesting;
+    /** One-shot main-thread bypass so opt-in fallback can invoke stock {@code fhv.C()} cleanly. */
+    private static final ThreadLocal<Boolean> bypassInterceptForFallback = new ThreadLocal<>();
 
     private CustomEndpointRuntime() {
     }
@@ -218,6 +220,9 @@ public final class CustomEndpointRuntime {
      *         Google's Rambler stack never runs and no audio or context reaches Google.
      */
     public static boolean interceptTrigger(Object agenticExtension) {
+        if (Boolean.TRUE.equals(bypassInterceptForFallback.get())) {
+            return false; // Intentional opt-in handoff to stock Google Rambler.
+        }
         boolean enabled = false;
         try {
             synchronized (CustomEndpointRuntime.class) {
@@ -263,9 +268,14 @@ public final class CustomEndpointRuntime {
             EndpointUrl endpoint = EndpointUrl.parseOrNull(settings.url);
             if (endpoint == null) {
                 String msg = "Set a valid ws:// or wss:// gateway URL in Custom Endpoint settings";
+                if (settings.fallbackToGoogle) {
+                    CustomEndpointSettings.recordLastError(ctx, "Fell back to Google Rambler: " + msg);
+                    notifyFallbackToast(ctx != null ? ctx : uiHost);
+                    return false; // Opt-in fallback: let stock Google Rambler handle this tap.
+                }
                 CustomEndpointSettings.recordLastError(ctx, msg);
                 ui.error(msg);
-                return true; // Enabled ⇒ never fall back to Google silently.
+                return true; // Default privacy: never fall back to Google silently.
             }
             if (ctx == null || !env.hasRecordAudioPermission(ctx)) {
                 String msg = "Microphone permission is not granted to Gboard";
@@ -318,6 +328,11 @@ public final class CustomEndpointRuntime {
         config.token = settings.token;
         config.sessionId = UUID.randomUUID().toString();
         config.silenceTimeoutMs = settings.silenceTimeoutMs;
+        if (settings.fallbackToGoogle) {
+            // Snappier failover when the user opted into automatic Google Rambler fallback.
+            config.connectTimeoutMs = 3000;
+            config.readyTimeoutMs = 4000;
+        }
         config.startMessage = sessionId -> {
             // Runs on the network thread: slow sources (dictionary, RE rules) stay off main.
             String appName = settings.forwardAppContext ? appLabel(appCtx, packageName) : null;
@@ -334,6 +349,10 @@ public final class CustomEndpointRuntime {
         // so spacing is judged against the selection's outer edges.
         CharSequence beforeSnap = tail(before, 1);
         CharSequence afterSnap = head(after, 1);
+        SessionController.ErrorHandler errorHandler = settings.fallbackToGoogle
+                ? (failedSession, code, message, retryable) ->
+                        maybeFallbackToGoogle(ext, appCtx, host, ui, failedSession, code, message)
+                : null;
         SessionController controller = new SessionController(settings, editor, ui, beforeSnap,
                 afterSnap, ended -> {
                     synchronized (CustomEndpointRuntime.class) {
@@ -342,7 +361,7 @@ public final class CustomEndpointRuntime {
                             activeController = null;
                         }
                     }
-                });
+                }, errorHandler);
         DictationSession session = new DictationSession(
                 config, env.newPcmSource(), controller, env.callbackExecutor());
         synchronized (CustomEndpointRuntime.class) {
@@ -357,6 +376,76 @@ public final class CustomEndpointRuntime {
             logWarning("connecting UI failed", t);
         }
         session.start();
+    }
+
+    private static boolean maybeFallbackToGoogle(Object ext, Context appCtx, Context uiHost,
+            DictationFeedback ui, DictationSession failedSession, String code, String message) {
+        if (ext == null || !isFallbackEligible(code)) {
+            return false;
+        }
+        synchronized (CustomEndpointRuntime.class) {
+            if (activeSession != null && activeSession != failedSession) {
+                return false; // A newer custom session already replaced this one.
+            }
+            activeSession = null;
+            activeController = null;
+        }
+        // Return the native Rambler header cleanly to IDLING (clearing isOurLeftover) before
+        // invoking stock C() so Google Rambler starts fresh and owns subsequent Stop/Close taps.
+        if (ui != null) {
+            try {
+                ui.finished();
+            } catch (Throwable ignored) {
+                // Best effort.
+            }
+        }
+        if (!invokeStockTrigger(ext)) {
+            return false;
+        }
+        CustomEndpointSettings.recordLastError(appCtx, "Fell back to Google Rambler: " + message);
+        notifyFallbackToast(appCtx != null ? appCtx : uiHost);
+        return true;
+    }
+
+    static boolean isFallbackEligible(String code) {
+        return !"mic_unavailable".equals(code) && !"mic_error".equals(code);
+    }
+
+    private static boolean invokeStockTrigger(Object ext) {
+        String methodName = CustomEndpointConfig.AGENTIC_TRIGGER_METHOD;
+        if (ext == null || methodName == null || methodName.isEmpty()) {
+            return false;
+        }
+        java.lang.reflect.Method trigger = null;
+        for (Class<?> c = ext.getClass(); c != null && trigger == null; c = c.getSuperclass()) {
+            try {
+                trigger = c.getDeclaredMethod(methodName);
+            } catch (NoSuchMethodException ignored) {
+                // keep walking
+            }
+        }
+        if (trigger == null) {
+            return false;
+        }
+        trigger.setAccessible(true);
+        bypassInterceptForFallback.set(Boolean.TRUE);
+        try {
+            Object res = trigger.invoke(ext);
+            return !(res instanceof Boolean) || Boolean.TRUE.equals(res);
+        } catch (Throwable t) {
+            logWarning("Fallback to Google Rambler failed", t);
+            return false;
+        } finally {
+            bypassInterceptForFallback.remove();
+        }
+    }
+
+    private static void notifyFallbackToast(Context ctx) {
+        try {
+            toaster(ctx).show("Gateway unavailable — switched to Google Rambler");
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
     }
 
     private static void cancelActive() {

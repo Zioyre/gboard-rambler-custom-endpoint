@@ -29,6 +29,13 @@ public class SettingsActivityTest {
         assertNotNull(custom);
         custom.setChecked(true);
         assertTrue(CustomEndpointSettings.read(a).enabled);
+        assertFalse(CustomEndpointSettings.read(a).fallbackToGoogle);
+        android.widget.Switch fallback = find(a.getWindow().getDecorView(), android.widget.Switch.class,
+                "Fall back to Google Rambler if gateway fails");
+        assertNotNull(fallback);
+        assertFalse(fallback.isChecked());
+        fallback.setChecked(true);
+        assertTrue(CustomEndpointSettings.read(a).fallbackToGoogle);
         assertNotNull(find(a.getWindow().getDecorView(), Button.class, "Test Connection"));
         c.pause().stop().destroy();
     }

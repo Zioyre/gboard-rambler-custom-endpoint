@@ -86,9 +86,13 @@ public class NativeRamblerUiTest {
     }
 
     private void enable(String url) {
+        enable(url, false);
+    }
+
+    private void enable(String url, boolean fallbackToGoogle) {
         CustomEndpointSettings.Snapshot d = CustomEndpointSettings.Snapshot.defaults();
         CustomEndpointSettings.write(app, new CustomEndpointSettings.Snapshot(true, url, "", d.mode,
-                d.language, true, true, 0, "", true, false, true, false, true, true));
+                d.language, true, true, 0, "", true, false, true, false, true, true, fallbackToGoogle));
     }
 
     private static void await(String what, BooleanSupplier cond) throws InterruptedException {
@@ -401,6 +405,111 @@ public class NativeRamblerUiTest {
         String route = DictationSession.describeConnectionError(ep,
                 new java.net.NoRouteToHostException("ENETUNREACH"));
         assertTrue(route, route.contains("Network unreachable"));
+    }
+
+    @Test
+    public void optInGoogleFallbackHandsOffCleanlyWhenGatewayFailsAndLetsGoogleOwnStop()
+            throws Exception {
+        List<String> bannerErrors = new CopyOnWriteArrayList<>();
+        CustomEndpointRuntime.setBannerForTesting(new NativeFeedback.ErrorBanner() {
+            @Override
+            public boolean showError(String text) {
+                bannerErrors.add(text);
+                return true;
+            }
+
+            @Override
+            public boolean showNotice(String text) {
+                return true;
+            }
+
+            @Override
+            public void hide() {
+            }
+        });
+        // Bind a closed local port so TCP connect immediately gets ECONNREFUSED.
+        int closedPort;
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0)) {
+            closedPort = ss.getLocalPort();
+        }
+        enable("ws://127.0.0.1:" + closedPort + "/v1/rambler/stream", true);
+        FakeGboard.NativeAgentic ext = new FakeGboard.NativeAgentic(app, new FakeGboard.Pcn("", ""));
+
+        assertTrue(ext.C());
+        await("fallback triggered stock Google Rambler", () -> ext.stockTriggers.get() == 1);
+        await("custom session cleared", () -> CustomEndpointRuntime.activeSessionForTesting() == null);
+
+        // Header returned to IDLING before stock trigger ran, and no red error banner covered it.
+        assertEquals(RamblerState.IDLING, ext.c.state);
+        assertFalse("our leftover flag cleared before Google starts",
+                NativeRamblerUi.isOurLeftover(ext));
+        assertTrue("red error banner must not cover Google Rambler header", bannerErrors.isEmpty());
+        assertTrue("fallback reason logged in Settings",
+                CustomEndpointSettings.readLastError(app).contains("Fell back to Google Rambler"));
+
+        // While Google Rambler runs (LISTENING), tapping Stop goes straight to Google.
+        ext.c.state = RamblerState.LISTENING;
+        assertTrue(ext.C());
+        assertEquals(2, ext.stockTriggers.get());
+        assertNull(CustomEndpointRuntime.activeSessionForTesting());
+    }
+
+    @Test
+    public void optInGoogleFallbackDoesNotRunOnMicErrorAndOffByDefaultNeverFallsBack()
+            throws Exception {
+        // 1) Opt-in OFF (default) + gateway offline -> NEVER invokes Google Rambler.
+        int closedPort;
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0)) {
+            closedPort = ss.getLocalPort();
+        }
+        enable("ws://127.0.0.1:" + closedPort + "/v1/rambler/stream", false);
+        FakeGboard.NativeAgentic extOff = new FakeGboard.NativeAgentic(app, new FakeGboard.Pcn("", ""));
+        assertTrue(extOff.C());
+        await("failed session end", () -> CustomEndpointRuntime.activeSessionForTesting() == null);
+        assertEquals("default privacy: never fall back to Google", 0, extOff.stockTriggers.get());
+
+        // 2) Opt-in ON + invalid URL -> falls through directly to stock Google Rambler.
+        enable("not-a-url", true);
+        FakeGboard.NativeAgentic extInvalid = new FakeGboard.NativeAgentic(app, new FakeGboard.Pcn("", ""));
+        assertTrue(extInvalid.C());
+        assertEquals(1, extInvalid.stockTriggers.get());
+
+        // 3) Opt-in ON + broken mic -> does NOT fall back to Google (mic error isn't a gateway issue).
+        CustomEndpointRuntime.setEnvironmentForTesting(new CustomEndpointRuntime.Environment() {
+            @Override
+            public PcmSource newPcmSource() {
+                return new PcmSource() {
+                    @Override
+                    public void start() throws java.io.IOException {
+                        throw new java.io.IOException("mic busy");
+                    }
+
+                    @Override
+                    public int read(byte[] buffer) {
+                        return -1;
+                    }
+
+                    @Override
+                    public void stop() {
+                    }
+                };
+            }
+
+            @Override
+            public Executor callbackExecutor() {
+                return Runnable::run;
+            }
+
+            @Override
+            public boolean hasRecordAudioPermission(Context context) {
+                return true;
+            }
+        });
+        enable("ws://127.0.0.1:" + closedPort + "/v1/rambler/stream", true);
+        FakeGboard.NativeAgentic extMic = new FakeGboard.NativeAgentic(app, new FakeGboard.Pcn("", ""));
+        assertTrue(extMic.C());
+        await("mic failure session end", () -> CustomEndpointRuntime.activeSessionForTesting() == null);
+        assertEquals("mic failure must not trigger Google fallback", 0, extMic.stockTriggers.get());
     }
 
     @Test

@@ -61,6 +61,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
     private Switch dictionarySwitch;
     private Switch pipelineSwitch;
     private Switch overlaySwitch;
+    private Switch fallbackToGoogleSwitch;
     private TextView urlError;
     private TextView testResult;
     private TextView lastErrorView;
@@ -166,6 +167,10 @@ public final class CustomEndpointSettingsActivity extends Activity {
         pipelineSwitch = toggle("Apply Rambler Enhancements text pipeline (snippets, replace, voice send)"
                 + (re ? "" : " — not detected"), root);
         overlaySwitch = toggle("Fallback status pill (only if Gboard's native Rambler header is unavailable)", root);
+        fallbackToGoogleSwitch = toggle("Fall back to Google Rambler if gateway fails", root);
+        root.addView(note("Off by default for privacy. When enabled, if your gateway is unreachable "
+                + "or errors, Gboard starts stock Google Rambler automatically (Google will receive "
+                + "that dictation's audio)."));
         root.addView(note("Password fields and fields that opt out of personalized learning never "
                 + "forward surrounding text or hints, regardless of these settings."));
 
@@ -213,6 +218,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
         dictionarySwitch.setChecked(s.forwardDictionaryWords);
         pipelineSwitch.setChecked(s.ramblerEnhancementsTextPipeline);
         overlaySwitch.setChecked(s.statusOverlay);
+        fallbackToGoogleSwitch.setChecked(s.fallbackToGoogle);
         loading = false;
         validateUrl();
     }
@@ -234,7 +240,8 @@ public final class CustomEndpointSettingsActivity extends Activity {
                 appendOnlySwitch.isChecked(),
                 dictionarySwitch.isChecked(),
                 pipelineSwitch.isChecked(),
-                overlaySwitch.isChecked());
+                overlaySwitch.isChecked(),
+                fallbackToGoogleSwitch.isChecked());
     }
 
     void persist() {

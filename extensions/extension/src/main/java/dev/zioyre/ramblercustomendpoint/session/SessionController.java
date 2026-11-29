@@ -19,24 +19,38 @@ public final class SessionController implements DictationSession.Callbacks {
         void onSessionEnded(SessionController controller);
     }
 
+    /** Optional error interceptor (e.g. opt-in fallback to Google Rambler). */
+    public interface ErrorHandler {
+        /** @return {@code true} if the error was handled (e.g. handed off to Google Rambler). */
+        boolean onError(DictationSession session, String code, String message, boolean retryable);
+    }
+
     private final CustomEndpointSettings.Snapshot settings;
     private final EditorBridge editor;
     private final DictationFeedback feedback;
     private final CharSequence beforeSnapshot;
     private final CharSequence afterSnapshot;
     private final Listener listener;
+    private final ErrorHandler errorHandler;
     private String lastPreview = "";
     private String committedText;
 
     public SessionController(CustomEndpointSettings.Snapshot settings, EditorBridge editor,
             DictationFeedback feedback, CharSequence beforeSnapshot, CharSequence afterSnapshot,
             Listener listener) {
+        this(settings, editor, feedback, beforeSnapshot, afterSnapshot, listener, null);
+    }
+
+    public SessionController(CustomEndpointSettings.Snapshot settings, EditorBridge editor,
+            DictationFeedback feedback, CharSequence beforeSnapshot, CharSequence afterSnapshot,
+            Listener listener, ErrorHandler errorHandler) {
         this.settings = settings;
         this.editor = editor;
         this.feedback = feedback;
         this.beforeSnapshot = beforeSnapshot;
         this.afterSnapshot = afterSnapshot;
         this.listener = listener;
+        this.errorHandler = errorHandler;
     }
 
     /** Latest streaming partial (shown in the fallback pill only) (for tests / diagnostics). */
@@ -144,6 +158,9 @@ public final class SessionController implements DictationSession.Callbacks {
         String text = (message == null || message.trim().isEmpty())
                 ? "Dictation error (" + (code == null ? "unknown" : code) + ")"
                 : message.trim();
+        if (errorHandler != null && errorHandler.onError(session, code, text, retryable)) {
+            return;
+        }
         CustomEndpointRuntime.recordLastError(text);
         if (feedback != null) {
             feedback.error(text);

@@ -48,6 +48,7 @@ public class SettingsAndPrivacyTest {
         assertFalse("app context default OFF", s.forwardAppContext);
         assertTrue("append-only default ON", s.appendOnly);
         assertFalse(s.forwardDictionaryWords);
+        assertFalse("Google Rambler fallback must be OFF by default", s.fallbackToGoogle);
         assertEquals("auto", s.mode);
         assertEquals("auto", s.language);
         assertEquals(3000, s.silenceTimeoutMs);

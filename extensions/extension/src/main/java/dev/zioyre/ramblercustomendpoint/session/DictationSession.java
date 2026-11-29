@@ -438,10 +438,16 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
             pending.clear();
             cancelTimersLocked();
         }
-        callbackExecutor.execute(() -> callbacks.onError(this, code, message, retryable));
-        dispatchState(State.FAILED);
         final AudioStreamer toStop = streamer;
         final WebSocketClient toClose = client;
+        if ("mic_unavailable".equals(code)) {
+            callbackExecutor.execute(() -> callbacks.onError(this, code, message, retryable));
+            dispatchState(State.FAILED);
+            shutdownTimerLater();
+            return;
+        }
+        // Release the microphone and socket on the background thread BEFORE delivering onError so
+        // an opt-in fallback to stock Google Rambler never collides with our AudioRecord.
         post(() -> {
             if (toStop != null) {
                 toStop.stop();
@@ -449,6 +455,8 @@ public final class DictationSession implements WebSocketClient.Listener, AudioSt
             if (toClose != null) {
                 toClose.close(WebSocketClient.CLOSE_NORMAL, "client error");
             }
+            callbackExecutor.execute(() -> callbacks.onError(this, code, message, retryable));
+            dispatchState(State.FAILED);
             shutdownTimerLater();
         });
     }
