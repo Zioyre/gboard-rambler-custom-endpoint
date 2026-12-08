@@ -72,6 +72,41 @@ public class AudioAndTextTest {
     }
 
     @Test
+    public void quieterSpeechAfterLoudFirstSentenceDoesNotAutoStop() {
+        // Regression: a fixed −37 dBFS speech level treated quieter follow-on speech (common on
+        // VOICE_RECOGNITION mics without AGC) as silence, so dictation stopped after one sentence.
+        SilenceDetector d = new SilenceDetector(3000);
+        for (int i = 0; i < 20; i++) {
+            assertFalse(d.update(i % 4 == 3 ? 10 : 55, 80)); // loud sentence with word gaps
+        }
+        for (int i = 0; i < 10; i++) {
+            assertFalse(d.update(8, 80)); // pause at the full stop
+        }
+        for (int i = 0; i < 150; i++) { // 12 s of quiet speech (≈ −45 dBFS) with brief dips
+            assertFalse("quiet speech at frame " + i, d.update(i % 5 == 4 ? 12 : 30, 80));
+        }
+        int frames = 0;
+        while (!d.update(8, 80)) {
+            frames++;
+            assertTrue(frames < 100);
+        }
+        assertEquals("still stops 3 s after the speaker finishes", 3000 / 80, frames + 1);
+    }
+
+    @Test
+    public void steadyBackgroundNoiseIsNotSpeech() {
+        SilenceDetector d = new SilenceDetector(2000);
+        for (int i = 0; i < 10; i++) {
+            d.update(70, 80);
+        }
+        int frames = 0;
+        while (!d.update(30, 80)) { // fan noise at −42 dBFS, never quiet
+            frames++;
+            assertTrue("noise kept the session alive", frames < 200);
+        }
+    }
+
+    @Test
     public void noSpeechAtAllStopsAfterNoSpeechTimeoutAndOffNeverFires() {
         SilenceDetector d = new SilenceDetector(2000);
         int frames = 0;
