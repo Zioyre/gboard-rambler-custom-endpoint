@@ -68,6 +68,30 @@ public class SettingsActivityTest {
         clickRowWithTitle(root, "Fall back to Google Rambler");
         assertTrue(CustomEndpointSettings.read(a).fallbackToGoogle);
 
+        // Edit selected text by voice: default ON, switch writes pref_rce_edit_selection.
+        assertTrue(CustomEndpointSettings.read(a).editSelection);
+        clickRowWithTitle(root, "Edit selected text by voice");
+        assertFalse(CustomEndpointSettings.read(a).editSelection);
+
+        // Cleanup prompt: multi-line edit dialog writes pref_rce_system_prompt …
+        assertNotNull(findText(root, "Default"));
+        clickRowWithTitle(root, "Cleanup prompt");
+        Dialog promptDialog = a.getActiveDialog();
+        assertNotNull(promptDialog);
+        EditText promptInput = findType(promptDialog.getWindow().getDecorView(), EditText.class);
+        assertEquals(CustomEndpointSettings.DEFAULT_SYSTEM_PROMPT, promptInput.getText().toString());
+        assertTrue((promptInput.getInputType() & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0);
+        promptInput.setText("Fix punctuation only.\nKeep slang.");
+        clickClickableWithText(promptDialog.getWindow().getDecorView(), "OK");
+        assertEquals("Fix punctuation only.\nKeep slang.", CustomEndpointSettings.read(a).systemPrompt);
+        assertNotNull(findText(root, "Custom: Fix punctuation only. Keep slang."));
+        // … and "Reset to default" restores the built-in prompt.
+        clickRowWithTitle(root, "Cleanup prompt");
+        Dialog resetDialog = a.getActiveDialog();
+        clickClickableWithText(resetDialog.getWindow().getDecorView(), "Reset to default");
+        assertEquals(CustomEndpointSettings.DEFAULT_SYSTEM_PROMPT, CustomEndpointSettings.read(a).systemPrompt);
+        assertNotNull(findText(root, "Default"));
+
         // Test connection row exists and validates empty URL.
         CustomEndpointSettings.Snapshot s = CustomEndpointSettings.read(a);
         c.pause().stop().destroy();

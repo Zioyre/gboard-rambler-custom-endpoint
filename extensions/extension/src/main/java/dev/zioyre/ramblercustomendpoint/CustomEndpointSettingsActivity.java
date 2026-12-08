@@ -74,6 +74,8 @@ public final class CustomEndpointSettingsActivity extends Activity {
     private boolean reTextPipeline = true;
     private boolean statusOverlay = true;
     private boolean fallbackToGoogle;
+    private String systemPrompt = CustomEndpointSettings.DEFAULT_SYSTEM_PROMPT;
+    private boolean editSelection = true;
 
     // Chrome views for scroll-linked collapse.
     private LinearLayout toolbar;
@@ -99,6 +101,8 @@ public final class CustomEndpointSettingsActivity extends Activity {
     private SwitchRowHolder pipelineRow;
     private SwitchRowHolder overlayRow;
     private SwitchRowHolder fallbackToGoogleRow;
+    private RowHolder systemPromptRow;
+    private SwitchRowHolder editSelectionRow;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -259,6 +263,9 @@ public final class CustomEndpointSettingsActivity extends Activity {
                     cleanup = checked;
                     persist();
                 });
+        systemPromptRow = addClickRow(list, "Cleanup prompt", "", v -> showSystemPromptDialog());
+        systemPromptRow.summary.setMaxLines(2);
+        systemPromptRow.summary.setEllipsize(TextUtils.TruncateAt.END);
         silenceRow = addClickRow(list, "Silence auto-stop", "", v -> showSilenceDialog());
 
         // --- Privacy & context section ---
@@ -287,6 +294,12 @@ public final class CustomEndpointSettingsActivity extends Activity {
                     appendOnly = checked;
                     persist();
                 });
+        editSelectionRow = addSwitchRow(list, "Edit selected text by voice",
+                "With text selected, say an instruction (\"make this more formal\") to rewrite it",
+                checked -> {
+                    editSelection = checked;
+                    persist();
+                });
         dictionaryRow = addSwitchRow(list, "Forward personal dictionary",
                 "Send personal dictionary words to improve recognition",
                 checked -> {
@@ -307,7 +320,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
                     persist();
                 });
         fallbackToGoogleRow = addSwitchRow(list, "Fall back to Google Rambler",
-                "If your gateway fails, start stock Google Rambler (sends audio to Google)",
+                "If the gateway cannot be reached when you start, use stock Google Rambler (sends audio to Google)",
                 checked -> {
                     fallbackToGoogle = checked;
                     persist();
@@ -351,6 +364,8 @@ public final class CustomEndpointSettingsActivity extends Activity {
         reTextPipeline = s.ramblerEnhancementsTextPipeline;
         statusOverlay = s.statusOverlay;
         fallbackToGoogle = s.fallbackToGoogle;
+        systemPrompt = s.systemPrompt;
+        editSelection = s.editSelection;
 
         partialsRow.switchView.setCheckedImmediate(streamingPartials);
         cleanupRow.switchView.setCheckedImmediate(cleanup);
@@ -361,6 +376,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
         pipelineRow.switchView.setCheckedImmediate(reTextPipeline);
         overlayRow.switchView.setCheckedImmediate(statusOverlay);
         fallbackToGoogleRow.switchView.setCheckedImmediate(fallbackToGoogle);
+        editSelectionRow.switchView.setCheckedImmediate(editSelection);
         loading = false;
         refreshSummaries();
     }
@@ -373,6 +389,9 @@ public final class CustomEndpointSettingsActivity extends Activity {
         languageRow.summary.setText(language.isEmpty() ? "auto" : language);
         silenceRow.summary.setText(SILENCE_LABELS[silenceIndex(silenceTimeoutMs)]);
         instructionRow.summary.setText(customInstruction.isEmpty() ? "None" : customInstruction);
+        systemPromptRow.summary.setText(
+                CustomEndpointSettings.DEFAULT_SYSTEM_PROMPT.equals(systemPrompt)
+                        ? "Default" : "Custom: " + systemPrompt.replace('\n', ' '));
     }
 
     private void refreshUrlSummary() {
@@ -414,7 +433,9 @@ public final class CustomEndpointSettingsActivity extends Activity {
                 forwardDictionary,
                 reTextPipeline,
                 statusOverlay,
-                fallbackToGoogle);
+                fallbackToGoogle,
+                systemPrompt,
+                editSelection);
     }
 
     void persist() {
@@ -430,6 +451,7 @@ public final class CustomEndpointSettingsActivity extends Activity {
         language = s.language;
         silenceTimeoutMs = s.silenceTimeoutMs;
         customInstruction = s.customInstruction;
+        systemPrompt = s.systemPrompt;
         refreshSummaries();
     }
 
@@ -588,6 +610,28 @@ public final class CustomEndpointSettingsActivity extends Activity {
                 });
     }
 
+    private void showSystemPromptDialog() {
+        showEditTextDialog(
+                "Cleanup prompt",
+                systemPrompt,
+                "System prompt for the LLM cleanup step",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                true,
+                false,
+                raw -> HelperText.info("Sent to the gateway as context.system_prompt. "
+                        + "Leave empty to use the default."),
+                value -> {
+                    systemPrompt = CustomEndpointSettings.normalizeSystemPrompt(value);
+                    persist();
+                },
+                12,
+                () -> {
+                    systemPrompt = CustomEndpointSettings.DEFAULT_SYSTEM_PROMPT;
+                    persist();
+                });
+    }
+
     private void showSingleChoiceDialog(
             String title, String[] labels, int selectedIndex, IntConsumer onSelect) {
         Dialog dialog = createBaseDialog();
@@ -650,6 +694,21 @@ public final class CustomEndpointSettingsActivity extends Activity {
             boolean passwordToggle,
             HelperResolver helperResolver,
             StringConsumer onSave) {
+        showEditTextDialog(title, initialValue, hint, inputType, multiLine, passwordToggle,
+                helperResolver, onSave, 6, null);
+    }
+
+    private void showEditTextDialog(
+            String title,
+            String initialValue,
+            String hint,
+            int inputType,
+            boolean multiLine,
+            boolean passwordToggle,
+            HelperResolver helperResolver,
+            StringConsumer onSave,
+            int maxLines,
+            Runnable onReset) {
         Dialog dialog = createBaseDialog();
         LinearLayout card = createDialogCard();
 
@@ -662,7 +721,8 @@ public final class CustomEndpointSettingsActivity extends Activity {
         input.setSingleLine(!multiLine);
         if (multiLine) {
             input.setMinLines(3);
-            input.setMaxLines(6);
+            input.setMaxLines(maxLines);
+            input.setVerticalScrollBarEnabled(true);
             input.setGravity(Gravity.TOP | Gravity.START);
         } else {
             input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -737,6 +797,15 @@ public final class CustomEndpointSettingsActivity extends Activity {
         }
 
         LinearLayout actions = dialogActionsRow();
+        if (onReset != null) {
+            TextView resetBtn = SettingsStyle.dialogButton(this, "Reset to default", palette, v -> {
+                onReset.run();
+                dialog.dismiss();
+            });
+            actions.addView(resetBtn);
+            // Push Cancel / OK to the end (Material dialog: neutral action on the start side).
+            actions.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1f));
+        }
         actions.addView(SettingsStyle.dialogButton(this, "Cancel", palette, v -> dialog.dismiss()));
         TextView okBtn = SettingsStyle.dialogButton(this, "OK", palette, v -> {
             onSave.accept(input.getText().toString());
