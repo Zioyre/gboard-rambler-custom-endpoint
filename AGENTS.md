@@ -21,8 +21,14 @@ For version `X.Y.Z`, do all of these:
 3. `patches-bundle.json`: set `version` to `X.Y.Z`, `download_url` to
    `https://github.com/Zioyre/gboard-rambler-custom-endpoint/releases/download/vX.Y.Z/patches-X.Y.Z.mpp`,
    and `created_at` to the current UTC time.
-4. Optional smoke test: `scripts/test-patch-apk.sh .test-assets/gboard-18-5-4-993608717-release-arm64-v8a.xapk`
-   (must report `applied=54 failed=0` with GboardWu 4.5.0 + Rambler Enhancements 1.3.8).
+4. Optional smoke test: `scripts/test-patch-apk.sh .test-assets/gboard-18-8-3-1022711984-release-arm64-v8a.xapk`
+   (must report `applied=54 failed=0` with Gboard Patches 5.0.0 + Rambler Enhancements 2.0.0;
+   `RealApkVerificationTest` also checks the resolver against `.test-assets/xapk-1883/` and
+   `.test-assets/xapk-extracted/` (18.5.4) when present).
+   When Gboard Patches / Rambler Enhancements move to a new Gboard build, fetch it with
+   `apkeep -d apk-pure -o acknowledge_dangers=true,arch=arm64-v8a -a com.google.android.inputmethod.latin@<ver> .`,
+   check `apksigner verify --print-certs` shows the Google cert, add an `Expect` in
+   `RealApkVerificationTest`, and make it the first `AppTarget` in `Constants.kt`.
 5. Commit as `vX.Y.Z: <summary>` and push `main`.
 6. Publish the release with the `.mpp` attached (asset name must match `download_url`):
    ```sh

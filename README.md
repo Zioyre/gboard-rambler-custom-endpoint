@@ -10,14 +10,15 @@ Both gateway pipelines (`stt_llm` streaming STT + LLM cleanup, or `voxtral`) are
 | | |
 |---|---|
 | Package | `com.google.android.inputmethod.latin` |
-| Verified target | `18.5.4.993608717-release-arm64-v8a` (same target as GboardWu v4.5.0 and Rambler Enhancements v1.3.8) |
+| Verified target | `18.8.3.1022711984-release-arm64-v8a` (same target as Gboard Patches v5.0.0 and Rambler Enhancements v2.0.0) |
+| Previous target | `18.5.4.993608717-release-arm64-v8a` (GboardWu v4.5.0 + Rambler Enhancements v1.3.8) |
 | Experimental target | `18.8.0.1022711984-beta-arm64-v8a` (dynamic fingerprints only, not patched or run on a device) |
 | Patch | **Rambler Custom Endpoint** (default on; the feature itself is off until you choose the custom endpoint) |
 
 ## Install
 
 1. Build the bundle (see below) or download `patches-<version>.mpp` from Releases.
-2. In Morphe Manager / Morphe Desktop, add this `.mpp` **next to** `gboardwu-patches-4.5.0.mpp` and `rambler-enhancements-1.3.8.mpp` (optional) and patch Gboard 18.5.4.
+2. In Morphe Manager / Morphe Desktop, add this `.mpp` **next to** Gboard Patches v5.0.0 and Rambler Enhancements v2.0.0 (optional) and patch Gboard 18.8.3.
 3. In Gboard settings, open **Voice typing → Rambler**. Under **Custom endpoint**, tap **Rambler Custom Endpoint**, pick **Custom Self-Hosted Endpoint**, enter your gateway URL, and tap **Test Connection**.
 
 ## Settings
@@ -105,7 +106,7 @@ patches/                Morphe patches (Kotlin)
   ResourceInjection            manifest Activity, strings, settings rows
 ```
 
-### Hooks (resolved names in 18.5.4)
+### Hooks (resolved names in 18.5.4; 18.8.3 equivalents in `RealApkVerificationTest`)
 
 | Target | How it is found | Hook |
 |---|---|---|
@@ -150,11 +151,11 @@ export JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/Android/Sdk
 ### End-to-end Morphe CLI check
 
 ```bash
-scripts/test-patch-apk.sh /path/to/gboard-18.5.4.993608717-release-arm64-v8a.xapk
+scripts/test-patch-apk.sh /path/to/gboard-18.8.3.1022711984-release-arm64-v8a.xapk
 ONLY_OURS=1 VERIFY=1 scripts/test-patch-apk.sh /path/to/gboard.xapk   # standalone + SDK DEX verification
 ```
 
-The script applies `gboardwu-patches-4.5.0.mpp`, `rambler-enhancements-1.3.8.mpp` and this `.mpp` with `morphe-desktop-2.4.0-all.jar` (all from `.test-assets/` by default). It checks the result JSON (success, zero failed patches) and then inspects the patched manifest, the three voice settings XMLs and the DEX.
+The script applies `gboard-patches-5.0.0.mpp`, `rambler-enhancements-2.0.0.mpp` and this `.mpp` with `morphe-desktop-2.4.0-all.jar` (all from `.test-assets/` by default). It checks the result JSON (success, zero failed patches) and then inspects the patched manifest, the three voice settings XMLs and the DEX.
 
 > `VERIFY=1` together with GboardWu 4.5.0 reports 199 cross-DEX issues. Every one of them is in GboardWu's bundled Apache FtpServer/MINA/SLF4J optional Spring bindings, and the same 199 appear for GboardWu + RE **without** this pack. This pack alone, and RE + this pack, pass verification cleanly.
 
